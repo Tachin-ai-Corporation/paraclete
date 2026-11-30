@@ -1,0 +1,18 @@
+{
+  "id": "p-support-inbox-audit",
+  "name": "Read-Only Support Inbox Audit and Self-Organization",
+  "description": "Audits historical and current support mailbox threads read-only to identify truly unanswered inquiries, separates automated noise and already-answered conversations, inventories shared policy and compliance docs, and organizes the support project and baseline audit artifacts without sending external messages.",
+  "narrative": "When asked to audit, summarize, or organize the support inbox read-only—or before enabling scheduled triage—keep every external action strictly read-only: never call `gmail-reply` and never post to Google Chat via `support-propose`. Run `support-inbox scan` (passing `--intake <address>` when known, or scanning `in:inbox` when auditing general mail) to classify threads deterministically into `unanswered` (including `reopened` follow-ups), `replied`, `automated`, `internal`, and `skipped`. Inspect every `unanswered` or `reopened` thread in full with `support-inbox thread <thread-id>` so conclusions rest on complete conversations rather than flat search snippets. Check Google Drive read-only (`drive-find`) for shared Policy & Procedures Docs or compliance sheets. Self-organize durable findings into a dedicated `support` project via `project-manage` (recording intake address, verified Send-As address, review Chat space, Policy Doc, and recurring topic or routing conventions), link `p-support-inbox-audit` and `p-support-triage`, and commit a structured Markdown baseline report into the support project's git artifact repository when working on that project.",
+  "intent_keywords": [
+    "inbox status",
+    "inbox audit",
+    "outstanding emails",
+    "unanswered emails",
+    "read only inbox",
+    "organize inbox",
+    "support backlog",
+    "mailbox summary"
+  ],
+  "status": "active",
+  "version": 1
+}

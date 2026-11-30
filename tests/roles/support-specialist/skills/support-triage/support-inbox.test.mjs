@@ -1,0 +1,230 @@
+// Tests for roles/support-specialist/skills/support-triage/support-inbox.mjs: strictly read-only
+// inbox scanning, thread-level unanswered vs colleague-replied vs reopened vs automated vs internal
+// classification, aging/domain/topic summaries, snapshot status queries, and full thread views.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createGmailClient } from '../../../../../agent/providers/workspace-gmail.mjs';
+import { fakeGoogle, fakeTokens, INSTANCE, json, googleError } from '../../../../agent/providers/workspace-fakes.mjs';
+import * as supportInbox from '../../../../../roles/support-specialist/skills/support-triage/support-inbox.mjs';
+import { saveLedger } from '../../../../../roles/support-specialist/skills/support-triage/support-ledger.mjs';
+
+const NOW = Date.parse('2026-11-30T18:00:00Z');
+const scratch = () => mkdtempSync(join(tmpdir(), 'support-inbox-'));
+
+function capture(fn) {
+  let out = '';
+  let err = '';
+  const stdout = { write: (s) => { out += s; } };
+  const stderr = { write: (s) => { err += s; } };
+  return fn(stdout, stderr).then((code) => ({ code, out, err }));
+}
+
+function makeRawMsg({
+  id,
+  threadId,
+  from,
+  to = 'support@example.com',
+  subject = 'Help request',
+  hoursAgo = 10,
+  text = 'Body text',
+  labelIds = ['INBOX'],
+  autoSubmitted = '',
+  precedence = '',
+  listId = '',
+  listUnsubscribe = '',
+  returnPath = '',
+}) {
+  const internalDate = String(NOW - hoursAgo * 3_600_000);
+  const headers = [
+    { name: 'From', value: from },
+    { name: 'To', value: to },
+    { name: 'Subject', value: subject },
+    { name: 'Date', value: new Date(Number(internalDate)).toUTCString() },
+  ];
+  if (autoSubmitted) headers.push({ name: 'Auto-Submitted', value: autoSubmitted });
+  if (precedence) headers.push({ name: 'Precedence', value: precedence });
+  if (listId) headers.push({ name: 'List-Id', value: listId });
+  if (listUnsubscribe) headers.push({ name: 'List-Unsubscribe', value: listUnsubscribe });
+  if (returnPath) headers.push({ name: 'Return-Path', value: returnPath });
+  return {
+    id,
+    threadId,
+    labelIds,
+    internalDate,
+    snippet: text,
+    payload: {
+      mimeType: 'text/plain',
+      headers,
+      body: { data: Buffer.from(text, 'utf8').toString('base64url') },
+    },
+  };
+}
+
+describe('support-inbox', () => {
+  test('--help prints usage and invalid flags exit 2', async () => {
+    const help = await capture((stdout, stderr) => supportInbox.main(['--help'], { stdout, stderr }));
+    assert.equal(help.code, 0);
+    assert.match(help.out, /^Usage: support-inbox/);
+
+    const missingSub = await capture((stdout, stderr) => supportInbox.main([], { stdout, stderr }));
+    assert.equal(missingSub.code, 2);
+
+    const badScan = await capture((stdout, stderr) => supportInbox.main(['scan', '--days', '0'], { stdout, stderr }));
+    assert.equal(badScan.code, 2);
+
+    const badThread = await capture((stdout, stderr) => supportInbox.main(['thread'], { stdout, stderr }));
+    assert.equal(badThread.code, 2);
+
+    const missingSnap = await capture((stdout, stderr) => supportInbox.main(['status'], {
+      stdout,
+      stderr,
+      snapshotFile: join(scratch(), 'missing.json'),
+    }));
+    assert.equal(missingSnap.code, 1);
+    assert.match(missingSnap.err, /run `support-inbox scan` first/);
+  });
+
+  test('scan classifies unanswered, colleague-replied, reopened, automated, internal, and ledger-linked threads read-only', async () => {
+    const dir = scratch();
+    const snapshotFile = join(dir, 'inbox-snapshot.json');
+    const ledgerFile = join(dir, 'ledger.json');
+
+    saveLedger(ledgerFile, {
+      entries: {
+        'm-pending': { messageId: 'm-pending', status: 'pending_review', updatedAt: '2026-11-30T16:00:00Z' },
+        'm-ledger-sent': { messageId: 'm-ledger-sent', status: 'sent', updatedAt: '2026-11-30T16:00:00Z' },
+        'm-ledger-skip': { messageId: 'm-ledger-skip', status: 'skipped', updatedAt: '2026-11-30T16:00:00Z' },
+      },
+    });
+
+    const threadsData = {
+      't-unanswered-old': [
+        makeRawMsg({ id: 'm-old', threadId: 't-unanswered-old', from: 'Pat Customer <pat@example.org>', subject: 'SOC 2 access request', hoursAgo: 80, labelIds: ['INBOX', 'UNREAD'], text: 'Need latest SOC 2 report' }),
+      ],
+      't-colleague-replied': [
+        makeRawMsg({ id: 'm-c1', threadId: 't-colleague-replied', from: 'Sam Buyer <sam@example.org>', subject: 'Re: SOC 2 access request', hoursAgo: 30, text: 'Question on NDA' }),
+        makeRawMsg({ id: 'm-c2', threadId: 't-colleague-replied', from: 'Alex Staff <alex@example.com>', to: 'sam@example.org', subject: 'Re: SOC 2 access request', hoursAgo: 20, text: 'Sent NDA link over!' }),
+      ],
+      't-reopened': [
+        makeRawMsg({ id: 'm-r1', threadId: 't-reopened', from: 'Dana Lee <dana@example.net>', subject: 'Login SSO issue', hoursAgo: 48, text: 'SAML error' }),
+        makeRawMsg({ id: 'm-r2', threadId: 't-reopened', from: 'Support <support@example.com>', to: 'dana@example.net', subject: 'Re: Login SSO issue', hoursAgo: 24, text: 'Can you share IdP metadata?' }),
+        makeRawMsg({ id: 'm-r3', threadId: 't-reopened', from: 'Dana Lee <dana@example.net>', subject: 'Re: Login SSO issue', hoursAgo: 10, text: 'Attached here, still failing' }),
+      ],
+      't-pending-review': [
+        makeRawMsg({ id: 'm-pending', threadId: 't-pending-review', from: 'Chris <chris@example.org>', subject: 'Billing invoice question', hoursAgo: 2, text: 'Need copy of October invoice' }),
+      ],
+      't-automated': [
+        makeRawMsg({ id: 'm-auto1', threadId: 't-automated', from: 'No Reply <noreply@example.net>', subject: 'Monthly digest', hoursAgo: 5, listUnsubscribe: '<mailto:unsub@example.net>' }),
+        makeRawMsg({ id: 'm-auto2', threadId: 't-automated', from: 'mailer-daemon@example.net', subject: 'Delivery Status Notification', hoursAgo: 4, autoSubmitted: 'auto-replied', returnPath: '<>' }),
+      ],
+      't-internal': [
+        makeRawMsg({ id: 'm-int1', threadId: 't-internal', from: 'Alex Staff <alex@example.com>', to: 'support@example.com', subject: 'Handoff notes', hoursAgo: 6, text: 'FYI weekend coverage' }),
+      ],
+      't-ledger-sent': [
+        makeRawMsg({ id: 'm-ledger-sent', threadId: 't-ledger-sent', from: 'Jordan <jordan@example.org>', subject: 'API rate limit', hoursAgo: 15, text: 'What is our rate limit?' }),
+      ],
+      't-ledger-skip': [
+        makeRawMsg({ id: 'm-ledger-skip', threadId: 't-ledger-skip', from: 'Promo <promo@example.net>', subject: 'SEO offer', hoursAgo: 12, text: 'Buy backlinks' }),
+      ],
+    };
+
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/settings/sendAs', () => json({
+        sendAs: [
+          { sendAsEmail: 'agent@example.com', isPrimary: true, verificationStatus: 'accepted' },
+          { sendAsEmail: 'support@example.com', isPrimary: false, verificationStatus: 'accepted' },
+        ],
+      })],
+      ['GET', '/gmail/v1/users/me/threads', () => json({
+        threads: Object.keys(threadsData).map((id) => ({ id })),
+        resultSizeEstimate: Object.keys(threadsData).length,
+      })],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/, (call, m) => json({
+        id: m[1],
+        messages: threadsData[m[1]],
+      })],
+    ]);
+    const gmail = createGmailClient({ instance: INSTANCE, fetch: google.fetch, getDwdToken: fakeTokens() });
+
+    const scanRes = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--intake', 'support@example.com', '--limit', '50', '--json'],
+      { stdout, stderr, gmail, snapshotFile, ledgerFile, now: () => NOW },
+    ));
+    assert.equal(scanRes.code, 0, scanRes.err);
+
+    // Strictly read-only: every Gmail API request used GET with gmail.readonly token.
+    assert.ok(google.calls.length > 0);
+    assert.ok(google.calls.every((c) => c.method === 'GET' && c.headers.Authorization === 'Bearer tok-gmail.readonly'));
+
+    const snap = JSON.parse(scanRes.out);
+    assert.equal(snap.mailbox, 'agent@example.com');
+    assert.equal(snap.query, '(to:support@example.com OR cc:support@example.com)');
+    assert.deepEqual(snap.counts, {
+      total: 8,
+      unanswered: 3,
+      reopened: 1,
+      pendingReview: 1,
+      replied: 2,
+      skipped: 1,
+      automated: 1,
+      internal: 1,
+    });
+    assert.deepEqual(snap.aging, {
+      under4h: 1,
+      h4to24: 1,
+      d1to3: 0,
+      over3d: 1,
+      oldestWaitingHours: 80,
+    });
+
+    // Unanswered threads are sorted longest waiting first.
+    const unansweredIds = snap.threads.filter((t) => t.state === 'unanswered').map((t) => [t.threadId, t.reopened, t.pendingReview]);
+    assert.deepEqual(unansweredIds, [
+      ['t-unanswered-old', false, false],
+      ['t-reopened', true, false],
+      ['t-pending-review', false, true],
+    ]);
+
+    const byId = Object.fromEntries(snap.threads.map((t) => [t.threadId, t]));
+    assert.equal(byId['t-colleague-replied'].state, 'replied');
+    assert.equal(byId['t-colleague-replied'].teamReplyCount, 1);
+    assert.equal(byId['t-ledger-sent'].state, 'replied');
+    assert.equal(byId['t-ledger-skip'].state, 'skipped');
+    assert.equal(byId['t-automated'].state, 'automated');
+    assert.equal(byId['t-internal'].state, 'internal');
+
+    assert.equal(snap.topicClusters[0].topic, 'SOC 2 access request');
+    assert.equal(snap.topicClusters[0].threads, 2);
+    assert.equal(snap.topicClusters[0].unanswered, 1);
+
+    // `status --state unanswered` reads back from saved snapshot.
+    const statusRes = await capture((stdout, stderr) => supportInbox.main(
+      ['status', '--state', 'unanswered'],
+      { stdout, stderr, snapshotFile },
+    ));
+    assert.equal(statusRes.code, 0, statusRes.err);
+    assert.match(statusRes.out, /Threads \(unanswered, showing 3\)/);
+    assert.match(statusRes.out, /UNANSWERED\/REOPENED/);
+    assert.match(statusRes.out, /t-unanswered-old/);
+
+    // `thread` resolves by message id fallback if given a Gmail message id and tags message roles.
+    const threadGoogle = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/threads/m-r3', () => googleError(404, 'notFound', 'Not found')],
+      ['GET', '/gmail/v1/users/me/messages/m-r3', () => json(threadsData['t-reopened'][2])],
+      ['GET', '/gmail/v1/users/me/threads/t-reopened', () => json({ id: 't-reopened', messages: threadsData['t-reopened'] })],
+    ]);
+    const threadGmail = createGmailClient({ instance: INSTANCE, fetch: threadGoogle.fetch, getDwdToken: fakeTokens() });
+    const threadRes = await capture((stdout, stderr) => supportInbox.main(
+      ['thread', 'm-r3', '--intake', 'support@example.com'],
+      { stdout, stderr, gmail: threadGmail, ledgerFile, now: () => NOW },
+    ));
+    assert.equal(threadRes.code, 0, threadRes.err);
+    assert.match(threadRes.out, /Thread t-reopened: .*state=unanswered \(reopened\)/);
+    assert.match(threadRes.out, /=== Message 1\/3 \[EXTERNAL\] ===/);
+    assert.match(threadRes.out, /=== Message 2\/3 \[OUR TEAM\] ===/);
+    assert.match(threadRes.out, /=== Message 3\/3 \[EXTERNAL\] ===/);
+  });
+});

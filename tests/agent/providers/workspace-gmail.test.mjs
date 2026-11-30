@@ -13,7 +13,7 @@ const b64 = (text, encoding = 'utf8') => Buffer.from(text, encoding).toString('b
 const client = (google) => createGmailClient({ instance: INSTANCE, fetch: google.fetch, getDwdToken: fakeTokens() });
 
 const MESSAGE = {
-  id: 'm1', threadId: 't1', labelIds: ['INBOX', 'UNREAD'], snippet: 'Here&#39;s the plan',
+  id: 'm1', threadId: 't1', labelIds: ['INBOX', 'UNREAD'], internalDate: '1792419120000', snippet: 'Here&#39;s the plan',
   payload: {
     mimeType: 'multipart/mixed',
     headers: [
@@ -22,6 +22,9 @@ const MESSAGE = {
       { name: 'Subject', value: 'Q3 plan' }, { name: 'Date', value: 'Mon, 19 Oct 2026 09:12:00 -0500' },
       { name: 'Message-ID', value: '<msg-1@example.com>' },
       { name: 'References', value: '<msg-0@example.com>' },
+      { name: 'List-Id', value: '<list.example.com>' },
+      { name: 'List-Unsubscribe', value: '<mailto:unsub@example.com>' },
+      { name: 'Return-Path', value: '<pat@example.com>' },
     ],
     parts: [
       {
@@ -42,6 +45,10 @@ describe('reading a message', () => {
     const m = parseMessage(MESSAGE);
     assert.equal(m.from, 'Pat Example <pat@example.com>');
     assert.equal(m.replyTo, 'reply@example.com');
+    assert.equal(m.internalDate, 1792419120000);
+    assert.equal(m.listId, '<list.example.com>');
+    assert.equal(m.listUnsubscribe, '<mailto:unsub@example.com>');
+    assert.equal(m.returnPath, '<pat@example.com>');
     assert.equal(m.messageIdHeader, '<msg-1@example.com>');
     assert.equal(m.references, '<msg-0@example.com>');
     assert.equal(m.subject, 'Q3 plan');
@@ -110,6 +117,26 @@ describe('the mailbox', () => {
     assert.equal((await gmail.getAttachment('m1', m.attachments[1])).toString(), 'png-bytes', 'a small attachment comes inside the message');
     const thread = await gmail.getThread('t1');
     assert.deepEqual(thread.messages.map((x) => x.id), ['m1', 'm9']);
+  });
+
+  test('listThreads pages through matching thread ids and fetches full threads read only', async () => {
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/threads', (call) => (call.params.get('pageToken')
+        ? json({ threads: [{ id: 't2' }], nextPageToken: 'extra', resultSizeEstimate: 5 })
+        : json({ threads: [{ id: 't1' }], nextPageToken: 'p2', resultSizeEstimate: 5 }))],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/(t\d)$/, (call, m) => json({
+        id: m[1],
+        messages: [{ ...MESSAGE, id: `m-${m[1]}`, threadId: m[1] }],
+      })],
+    ]);
+    const listed = await client(google).listThreads({ query: 'to:support@example.com', limit: 2 });
+    assert.equal(listed.threads.length, 2);
+    assert.deepEqual(listed.threads.map((t) => [t.id, t.messages[0].id]), [['t1', 'm-t1'], ['t2', 'm-t2']]);
+    assert.equal(listed.capped, true);
+    assert.equal(listed.estimate, 5);
+    assert.equal(google.calls[0].params.get('q'), 'to:support@example.com');
+    assert.equal(google.calls[0].params.get('maxResults'), '2');
+    assert.ok(google.calls.every((c) => c.method === 'GET' && c.headers.Authorization === 'Bearer tok-gmail.readonly'));
   });
 
   test('a wrong id says the message is not in the mailbox, not that it is unshared', async () => {
