@@ -26,6 +26,7 @@ function makeRawMsg({
   id,
   threadId,
   from,
+  replyTo = '',
   to = 'support@example.com',
   subject = 'Help request',
   hoursAgo = 10,
@@ -44,6 +45,7 @@ function makeRawMsg({
     { name: 'Subject', value: subject },
     { name: 'Date', value: new Date(Number(internalDate)).toUTCString() },
   ];
+  if (replyTo) headers.push({ name: 'Reply-To', value: replyTo });
   if (autoSubmitted) headers.push({ name: 'Auto-Submitted', value: autoSubmitted });
   if (precedence) headers.push({ name: 'Precedence', value: precedence });
   if (listId) headers.push({ name: 'List-Id', value: listId });
@@ -129,6 +131,48 @@ describe('support-inbox', () => {
       't-ledger-skip': [
         makeRawMsg({ id: 'm-ledger-skip', threadId: 't-ledger-skip', from: 'Promo <promo@example.net>', subject: 'SEO offer', hoursAgo: 12, text: 'Buy backlinks' }),
       ],
+      't-webform-unanswered': [
+        makeRawMsg({
+          id: 'm-wf-1',
+          threadId: 't-webform-unanswered',
+          from: 'Support Relay <agent@example.com>',
+          replyTo: 'Sara <sara@example.org>',
+          subject: '[MEDIUM] External portal ticket',
+          hoursAgo: 20,
+          text: 'User cannot log in',
+        }),
+      ],
+      't-webform-replied': [
+        makeRawMsg({
+          id: 'm-wfr-1',
+          threadId: 't-webform-replied',
+          from: 'agent@example.com',
+          replyTo: 'Alicia <alicia@example.net>',
+          subject: '[MEDIUM] Fax dashboard status',
+          hoursAgo: 30,
+          text: 'Discharge faxes question',
+        }),
+        makeRawMsg({
+          id: 'm-wfr-2',
+          threadId: 't-webform-replied',
+          from: 'Support <support@example.com>',
+          to: 'alicia@example.net',
+          subject: 'Re: [MEDIUM] Fax dashboard status',
+          hoursAgo: 18,
+          text: 'Good morning Alicia, clarified!',
+        }),
+      ],
+      't-webform-internal': [
+        makeRawMsg({
+          id: 'm-wfi-1',
+          threadId: 't-webform-internal',
+          from: 'agent@example.com',
+          replyTo: 'alex@example.com',
+          subject: '[HIGH] Internal QA ticket',
+          hoursAgo: 14,
+          text: 'Testing portal ticket',
+        }),
+      ],
     };
 
     const google = fakeGoogle([
@@ -162,28 +206,33 @@ describe('support-inbox', () => {
     const snap = JSON.parse(scanRes.out);
     assert.equal(snap.mailbox, 'agent@example.com');
     assert.equal(snap.query, '(to:support@example.com OR cc:support@example.com)');
+    assert.equal(snap.omittedAutomated, 1);
     assert.deepEqual(snap.counts, {
-      total: 8,
-      unanswered: 3,
+      total: 11,
+      unanswered: 4,
       reopened: 1,
       pendingReview: 1,
-      replied: 2,
+      replied: 3,
       skipped: 1,
       automated: 1,
-      internal: 1,
+      internal: 2,
     });
     assert.deepEqual(snap.aging, {
       under4h: 1,
-      h4to24: 1,
+      h4to24: 2,
       d1to3: 0,
       over3d: 1,
       oldestWaitingHours: 80,
     });
 
+    // Automated noise is omitted from --json output by default (still counted & saved in snapshot).
+    assert.equal(snap.threads.some((t) => t.state === 'automated'), false);
+
     // Unanswered threads are sorted longest waiting first.
     const unansweredIds = snap.threads.filter((t) => t.state === 'unanswered').map((t) => [t.threadId, t.reopened, t.pendingReview]);
     assert.deepEqual(unansweredIds, [
       ['t-unanswered-old', false, false],
+      ['t-webform-unanswered', false, false],
       ['t-reopened', true, false],
       ['t-pending-review', false, true],
     ]);
@@ -191,14 +240,27 @@ describe('support-inbox', () => {
     const byId = Object.fromEntries(snap.threads.map((t) => [t.threadId, t]));
     assert.equal(byId['t-colleague-replied'].state, 'replied');
     assert.equal(byId['t-colleague-replied'].teamReplyCount, 1);
+    assert.equal(byId['t-webform-unanswered'].requesterEmail, 'sara@example.org');
+    assert.equal(byId['t-webform-unanswered'].relayedBy, 'agent@example.com');
+    assert.equal(byId['t-webform-replied'].state, 'replied');
+    assert.equal(byId['t-webform-replied'].requesterEmail, 'alicia@example.net');
+    assert.equal(byId['t-webform-internal'].state, 'internal');
     assert.equal(byId['t-ledger-sent'].state, 'replied');
     assert.equal(byId['t-ledger-skip'].state, 'skipped');
-    assert.equal(byId['t-automated'].state, 'automated');
     assert.equal(byId['t-internal'].state, 'internal');
 
     assert.equal(snap.topicClusters[0].topic, 'SOC 2 access request');
     assert.equal(snap.topicClusters[0].threads, 2);
     assert.equal(snap.topicClusters[0].unanswered, 1);
+
+    // Passing --include-automated returns automated threads in --json stdout too.
+    const includeAutoRes = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--intake', 'support@example.com', '--limit', '50', '--include-automated', '--json'],
+      { stdout, stderr, gmail, snapshotFile, ledgerFile, now: () => NOW },
+    ));
+    assert.equal(includeAutoRes.code, 0, includeAutoRes.err);
+    const fullSnap = JSON.parse(includeAutoRes.out);
+    assert.equal(fullSnap.threads.filter((t) => t.state === 'automated').length, 1);
 
     // `status --state unanswered` reads back from saved snapshot.
     const statusRes = await capture((stdout, stderr) => supportInbox.main(
@@ -206,7 +268,7 @@ describe('support-inbox', () => {
       { stdout, stderr, snapshotFile },
     ));
     assert.equal(statusRes.code, 0, statusRes.err);
-    assert.match(statusRes.out, /Threads \(unanswered, showing 3\)/);
+    assert.match(statusRes.out, /Threads \(unanswered, showing 4\)/);
     assert.match(statusRes.out, /UNANSWERED\/REOPENED/);
     assert.match(statusRes.out, /t-unanswered-old/);
 
