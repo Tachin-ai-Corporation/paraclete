@@ -76,6 +76,14 @@ export function checkView(check, admin) {
           }))
           .filter((s) => s.email),
       } : {}),
+      ...(Array.isArray(entry?.mail_access) ? {
+        mail_access: entry.mail_access
+          .map((d) => ({
+            email: String(d?.email ?? ''),
+            verification_status: String(d?.verification_status ?? 'accepted'),
+          }))
+          .filter((d) => d.email),
+      } : {}),
     } : {}),
   }));
   return {

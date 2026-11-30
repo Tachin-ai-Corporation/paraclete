@@ -302,6 +302,104 @@ function SendAsCard({ workspace, setup, checkResult, onUpdated, busy }) {
   );
 }
 
+function MailAccessCard({ workspace, checkResult, onUpdated, busy }) {
+  const mailAccess = useCommand('workspace_mail_access');
+  const [typedEmail, setTypedEmail] = useState('');
+  const [notice, setNotice] = useState(null);
+  const working = busy || mailAccess.running;
+  const gmailEntry = (checkResult?.apis || []).find((a) => a.api === 'gmail');
+  const users = Array.isArray(gmailEntry?.mail_access) ? gmailEntry.mail_access : [];
+  const account = workspace.account.account;
+  const draftsUrl = `https://mail.google.com/mail/b/${encodeURIComponent(account)}/u/0/#drafts`;
+
+  async function grant(e) {
+    e.preventDefault();
+    const cleanEmail = typedEmail.trim();
+    if (!cleanEmail) return;
+    setNotice(null);
+    const done = await mailAccess.run({ action: 'grant', email: cleanEmail });
+    await onUpdated();
+    if (done?.status === 'done') {
+      setTypedEmail('');
+      setNotice({
+        kind: done.result?.accepted ? 'ok' : 'warn',
+        text: done.result?.message || `Granted shared mailbox access to ${cleanEmail}.`,
+      });
+    } else {
+      setNotice({ kind: 'error', text: done?.error || mailAccess.error || 'Could not grant shared mailbox access.' });
+    }
+  }
+
+  async function revoke(email) {
+    setNotice(null);
+    const done = await mailAccess.run({ action: 'revoke', email });
+    await onUpdated();
+    if (done?.status === 'done') {
+      setNotice({ kind: 'ok', text: done.result?.message || `Removed ${email}.` });
+    } else {
+      setNotice({ kind: 'error', text: done?.error || mailAccess.error || 'Could not revoke shared mailbox access.' });
+    }
+  }
+
+  return (
+    <section className="card stack">
+      <div className={styles.recordedHead}>
+        <div>
+          <h3>Shared mailbox access (Inbox &amp; Drafts)</h3>
+          <p className="muted">
+            Google Groups have no Drafts folder, so drafts live in <code>{account}</code>. Grant staff access here to open the shared Inbox and Drafts from their own Gmail profile switcher (top-right avatar) or via direct draft links—without signing in as {account}.
+          </p>
+        </div>
+        <div className="row">
+          <External href={draftsUrl}>Open shared Drafts</External>
+        </div>
+      </div>
+      <Notice notice={notice} onDismiss={() => setNotice(null)} />
+      {mailAccess.error && !notice && <Notice notice={{ kind: 'error', text: mailAccess.error }} />}
+      {users.length > 0 && (
+        <div className={settingsStyles.tableWrap}>
+          <table className={`table ${styles.apiTable}`}>
+            <tbody>
+              {users.map((entry) => {
+                const active = entry.verification_status === 'accepted';
+                return (
+                  <tr key={entry.email}>
+                    <td><code>{entry.email}</code></td>
+                    <td className={settingsStyles.nowrap}>
+                      <span className={`badge ${active ? 'badge-ok' : 'badge-warn'}`}>
+                        {active ? 'Active' : entry.verification_status}
+                      </span>
+                    </td>
+                    <td className={settingsStyles.actions}>
+                      <button type="button" className="btn btn-sm" disabled={working} onClick={() => revoke(entry.email)}>
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form className={settingsStyles.inlineForm} onSubmit={grant}>
+        <input
+          type="email"
+          className={`input ${settingsStyles.grow}`}
+          value={typedEmail}
+          onChange={(e) => setTypedEmail(e.target.value)}
+          placeholder="staff@example.com"
+          aria-label="Colleague email for shared mailbox access"
+          disabled={working}
+        />
+        <button type="submit" className="btn btn-primary btn-sm" disabled={working || !typedEmail.trim()}>
+          {mailAccess.running ? 'Granting…' : 'Grant mailbox access'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
 /** The recorded account, its last test, and what an admin can do with it. */
 function Recorded({ workspace, setup, check, onChange, onRemove, busy }) {
   const { account } = workspace;
@@ -516,7 +614,10 @@ function AdminView({ workspace, refresh }) {
         <>
           <Recorded workspace={workspace} setup={setup} check={runCheck} busy={busy} onChange={() => setChanging(true)} onRemove={() => record(null)} />
           {setup?.can_manage_send_as && (
-            <SendAsCard workspace={workspace} setup={setup} checkResult={latestCheck} onUpdated={refresh} busy={busy} />
+            <>
+              <SendAsCard workspace={workspace} setup={setup} checkResult={latestCheck} onUpdated={refresh} busy={busy} />
+              <MailAccessCard workspace={workspace} checkResult={latestCheck} onUpdated={refresh} busy={busy} />
+            </>
           )}
         </>
       )}

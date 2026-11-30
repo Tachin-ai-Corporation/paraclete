@@ -23,13 +23,14 @@ import { startUpgrade, upgradeOutcome } from './upgrade.mjs';
 import { checkDrive } from './drive-check.mjs';
 import { checkWorkspace } from './workspace-check.mjs';
 import { manageWorkspaceSendAs } from './workspace-send-as.mjs';
+import { manageWorkspaceMailAccess } from './workspace-mail-access.mjs';
 import { setWorkspaceAccount, writeLastCheck, INSTANCE_FILE } from './workspace-account.mjs';
 
 /** Every command type, in the order README.md documents them. */
 export const COMMAND_TYPES = Object.freeze([
   'status', 'skills', 'config', 'workspace', 'brain_config', 'responsibilities',
   'set_responsibility_enabled', 'run_responsibility', 'claude_check', 'set_model', 'restart_service', 'upgrade', 'drive_check',
-  'workspace_check', 'set_workspace_account', 'workspace_send_as',
+  'workspace_check', 'set_workspace_account', 'workspace_send_as', 'workspace_mail_access',
 ]);
 
 /**
@@ -214,6 +215,32 @@ export function createHandlers({
           action: params?.action || 'create',
           email: params?.email,
           displayName: params?.display_name ?? '',
+          instance,
+          fetch,
+          getVmAccessToken: runtime.getAccessToken,
+          now,
+        });
+        const check = await checkWorkspace({
+          account: outcome.account,
+          project: instance.project,
+          role: instance.role,
+          fetch,
+          getVmAccessToken: runtime.getAccessToken,
+          now,
+        });
+        try {
+          await writeLastCheck(db, collections, { ...check, checked_by: ctx.requestedBy || null });
+        } catch (err) {
+          log('WARN', `the Workspace check of ${check.account} could not be recorded: ${err.message}`);
+        }
+        return { ...outcome, check };
+      },
+    },
+    workspace_mail_access: {
+      run: async (params, ctx) => {
+        const outcome = await manageWorkspaceMailAccess({
+          action: params?.action || 'grant',
+          email: params?.email,
           instance,
           fetch,
           getVmAccessToken: runtime.getAccessToken,

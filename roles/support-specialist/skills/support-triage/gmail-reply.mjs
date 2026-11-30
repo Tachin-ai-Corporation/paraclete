@@ -145,28 +145,84 @@ export async function main(argv, deps = {}) {
     if (!bodyText) return fail('reply body cannot be empty', 2);
 
     const original = await gmail.getMessage(args.id);
+    const effectiveFrom = args.from || existing?.draftFrom || '';
     const recipient = args.to || original.replyTo || original.from;
     const problem = safetyProblem({
       original,
       recipientEmail: extractEmailAddress(recipient),
       agentEmail: extractEmailAddress(gmail.account),
-      fromEmail: extractEmailAddress(args.from),
+      fromEmail: extractEmailAddress(effectiveFrom),
     });
     if (problem && !args.force) return fail(problem, 1);
 
-    const sent = await gmail.sendReply({
-      messageId: args.id,
-      original,
-      body: bodyText,
-      from: args.from,
-      to: args.to,
-      cc: args.cc,
-    });
+    let sent = null;
+    let resolutionOverride = null;
+    if (args.useDraft && existing?.gmailDraftId && typeof gmail.sendDraft === 'function') {
+      try {
+        if (typeof gmail.getDraft === 'function') {
+          const liveDraft = await gmail.getDraft(existing.gmailDraftId);
+          const liveText = String(liveDraft?.message?.text || '').trim();
+          if (liveText) bodyText = liveText;
+        }
+        const s = await gmail.sendDraft(existing.gmailDraftId);
+        sent = {
+          id: s?.id || '',
+          threadId: s?.threadId || original.threadId,
+          from: effectiveFrom || gmail.account,
+          to: recipient,
+          subject: /^re:\s/i.test(original.subject || '') ? original.subject : `Re: ${original.subject || 'Support request'}`,
+          inReplyTo: original.messageIdHeader || '',
+        };
+      } catch (err) {
+        if (err.kind !== 'not_found') throw err;
+        // Draft may already have been sent directly by a colleague in the shared Gmail Drafts view.
+        if (typeof gmail.getThread === 'function') {
+          const thr = await gmail.getThread(original.threadId).catch(() => null);
+          const msgs = thr?.messages || [];
+          const idx = msgs.findIndex((m) => m.id === args.id);
+          const teamAddrs = new Set([extractEmailAddress(gmail.account), extractEmailAddress(effectiveFrom)].filter(Boolean));
+          const sentLater = idx >= 0 ? msgs.slice(idx + 1).find((m) => teamAddrs.has(extractEmailAddress(m.from))) : null;
+          if (sentLater) {
+            sent = {
+              id: sentLater.id,
+              threadId: sentLater.threadId || original.threadId,
+              from: sentLater.from || effectiveFrom || gmail.account,
+              to: sentLater.to || recipient,
+              subject: sentLater.subject || original.subject,
+              inReplyTo: sentLater.inReplyTo || original.messageIdHeader || '',
+            };
+            bodyText = sentLater.text || bodyText;
+            resolutionOverride = 'sent_in_gmail';
+          }
+        }
+      }
+    }
+
+    if (!sent) {
+      sent = await gmail.sendReply({
+        messageId: args.id,
+        original,
+        body: bodyText,
+        from: effectiveFrom,
+        to: args.to,
+        cc: args.cc,
+      });
+      if (existing?.gmailDraftId && typeof gmail.deleteDraft === 'function') {
+        try {
+          await gmail.deleteDraft(existing.gmailDraftId);
+        } catch {
+          // Ignore missing draft or missing gmail.compose scope during direct send.
+        }
+      }
+    }
+
     const at = new Date(now()).toISOString();
     const status = args.auto ? 'auto_replied' : 'sent';
     let resolution;
     const referenceDraft = existing?.initialProposedBody || existing?.proposedBody || existing?.lastDryRun?.previewBody || '';
-    if (args.auto) {
+    if (resolutionOverride) {
+      resolution = resolutionOverride;
+    } else if (args.auto) {
       resolution = 'auto_replied';
     } else if (referenceDraft) {
       const initial = String(referenceDraft).trim();
@@ -190,6 +246,7 @@ export async function main(argv, deps = {}) {
       ...(reviewLatencySeconds !== null ? { reviewLatencySeconds } : {}),
       firstSeenAt: existing?.firstSeenAt || at,
       soc2: Boolean(args.soc2 || existing?.soc2),
+      gmailDraftId: null,
       sentMessageId: sent.id,
       sentThreadId: sent.threadId,
       sentFrom: sent.from,
