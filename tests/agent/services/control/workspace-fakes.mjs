@@ -27,6 +27,7 @@ const DEFAULT_ANSWERS = {
   slides: () => googleError(404, 'Requested entity was not found.', { status: 'NOT_FOUND' }),
   calendar: () => json({ items: [] }),
   gmailSendAs: () => json({ sendAs: [{ sendAsEmail: ACCOUNT, isPrimary: true, verificationStatus: 'accepted' }] }),
+  gmailDelegates: () => json({ delegates: [] }),
   gmail: () => json({ emailAddress: ACCOUNT }),
 };
 
@@ -39,6 +40,7 @@ const API_HOSTS = [
   ['slides', /^https:\/\/slides\.googleapis\.com\/v1\/presentations\//],
   ['calendar', /^https:\/\/www\.googleapis\.com\/calendar\/v3\/users\/me\/calendarList/],
   ['gmailSendAs', /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/settings\/sendAs/],
+  ['gmailDelegates', /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/settings\/delegates/],
   ['gmail', /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/profile/],
 ];
 

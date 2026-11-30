@@ -267,6 +267,7 @@ test('a mail-sending role checks gmail.send alongside gmail.readonly', async () 
   assert.equal(missingSend.ready, false);
   assert.deepEqual(missingSend.missing_scopes, [
     'https://www.googleapis.com/auth/gmail.send',
+    'https://www.googleapis.com/auth/gmail.compose',
     'https://www.googleapis.com/auth/gmail.settings.sharing',
   ]);
   assert.equal(byApi(missingSend).gmail.ok, false);

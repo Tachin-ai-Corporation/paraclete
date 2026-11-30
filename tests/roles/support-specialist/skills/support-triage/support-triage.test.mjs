@@ -345,6 +345,8 @@ describe('support-preflight', () => {
     const gmail = {
       account: 'agent@example.com',
       search: async () => ({ messages: [{ id: 'm1' }] }),
+      listDrafts: async () => ({ drafts: [{ id: 'd1' }], estimate: 1 }),
+      listMailboxAccess: async () => ({ users: [{ email: 'staff@example.com', verificationStatus: 'accepted' }] }),
       listSendAs: async () => ({
         aliases: [
           { sendAsEmail: 'agent@example.com', isPrimary: true, verificationStatus: 'accepted' },
@@ -363,7 +365,11 @@ describe('support-preflight', () => {
       '--json',
     ], { stdout, stderr, gmail, docs, sheets, db, workCollection: 'work', now: () => NOW }));
     assert.equal(okRun.code, 0, okRun.err);
-    assert.equal(JSON.parse(okRun.out).ok, true);
+    const okParsed = JSON.parse(okRun.out);
+    assert.equal(okParsed.ok, true);
+    const draftsCheck = okParsed.checks.find((c) => c.check === 'gmail_drafts');
+    assert.equal(draftsCheck.ok, true);
+    assert.deepEqual(draftsCheck.sharedWith, ['staff@example.com']);
     assert.equal(db.docs.size, 1);
 
     // Non-owned SOC 2 Sheet fails with actionable fix
@@ -421,5 +427,135 @@ describe('support-preflight', () => {
     ], { stdout, stderr, gmail, docs, sheets, db }));
     assert.equal(customShareRun.code, 0, customShareRun.err);
     assert.deepEqual(shareCalls, [{ id: 'sheet-1234567890', domain: 'example.org', role: 'reader' }]);
+  });
+});
+
+describe('threaded Gmail drafts & --no-chat sync', () => {
+  test('support-propose creates/updates real Gmail Drafts, supports --no-chat, and gmail-reply/skip keep drafts in sync', async () => {
+    const ledgerFile = join(scratch(), 'ledger.json');
+    const db = fakeDb();
+    const draftStore = new Map();
+    const deletedDrafts = [];
+    const sentDrafts = [];
+    let nextDraftNum = 1;
+    let threadMessages = [SAMPLE_MESSAGE];
+
+    const gmail = {
+      account: 'agent@example.org',
+      getMessage: async (id) => ({ ...SAMPLE_MESSAGE, id }),
+      getThread: async () => ({ id: SAMPLE_MESSAGE.threadId, messages: threadMessages }),
+      listSendAs: async () => ({
+        aliases: [
+          { sendAsEmail: 'agent@example.org', isPrimary: true, verificationStatus: 'accepted' },
+          { sendAsEmail: 'support@example.com', isPrimary: false, verificationStatus: 'accepted' },
+        ],
+      }),
+      createReplyDraft: async ({ body, from }) => {
+        const id = `dr-${nextDraftNum++}`;
+        const rec = { id, threadId: SAMPLE_MESSAGE.threadId, from: from || gmail.account, text: body, draftUrl: `https://mail.google.com/mail/b/agent%40example.org/u/0/#drafts/${SAMPLE_MESSAGE.threadId}` };
+        draftStore.set(id, rec);
+        return rec;
+      },
+      updateReplyDraft: async (draftId, { body, from }) => {
+        const cur = draftStore.get(draftId);
+        if (!cur) throw Object.assign(new Error('not found'), { kind: 'not_found' });
+        cur.text = body;
+        cur.from = from || cur.from;
+        return { ...cur };
+      },
+      getDraft: async (draftId) => {
+        const cur = draftStore.get(draftId);
+        if (!cur) throw Object.assign(new Error('not found'), { kind: 'not_found' });
+        return { id: draftId, message: { id: 'dm-1', threadId: cur.threadId, text: cur.text } };
+      },
+      sendDraft: async (draftId) => {
+        const cur = draftStore.get(draftId);
+        if (!cur) throw Object.assign(new Error('not found'), { kind: 'not_found' });
+        draftStore.delete(draftId);
+        sentDrafts.push(draftId);
+        return { id: `sent-draft-${sentDrafts.length}`, threadId: cur.threadId, labelIds: ['SENT'] };
+      },
+      deleteDraft: async (draftId) => {
+        draftStore.delete(draftId);
+        deletedDrafts.push(draftId);
+      },
+      sendReply: async () => { throw new Error('sendReply should not run when sendDraft handles the live draft'); },
+    };
+
+    // 1. Propose with --no-chat saves a threaded Gmail Draft with auto-detected support@example.com From alias without writing a Chat envelope.
+    const prop = await capture((stdout, stderr) => supportPropose.main(
+      ['msg-g1', '--no-chat', '--body', 'Initial draft reply.', '--json'],
+      { stdout, stderr, gmail, db, workCollection: 'work', ledgerFile, now: () => NOW },
+    ));
+    assert.equal(prop.code, 0, prop.err);
+    const propJson = JSON.parse(prop.out);
+    assert.equal(propJson.chatPosted, false);
+    assert.equal(propJson.draftFrom, 'support@example.com');
+    assert.equal(propJson.gmailDraftId, 'dr-1');
+    assert.match(propJson.gmailDraftUrl, /#drafts\/th-101$/);
+    assert.equal(db.docs.size, 0);
+
+    // 2. Revising in Chat updates existing draft dr-1 and posts link in Chat message.
+    const rev = await capture((stdout, stderr) => supportPropose.main(
+      ['msg-g1', '--space', 'spaces/AAA', '--thread', 'spaces/AAA/threads/t1', '--body', 'Revised draft reply.', '--json'],
+      { stdout, stderr, gmail, db, workCollection: 'work', ledgerFile, now: () => NOW + 1000 },
+    ));
+    assert.equal(rev.code, 0, rev.err);
+    assert.equal(JSON.parse(rev.out).gmailDraftId, 'dr-1');
+    assert.equal(draftStore.get('dr-1').text, 'Revised draft reply.');
+    assert.match(db.get('work/w-proposal-msg-g1-r2').output, /Gmail Draft \(open via profile switcher/);
+
+    // 3. Simulate human editing dr-1 directly in Gmail, then approving via gmail-reply --use-draft -> sends edited text!
+    draftStore.get('dr-1').text = 'Human polished this right inside Gmail Drafts.';
+    const sent = await capture((stdout, stderr) => gmailReply.main(
+      ['msg-g1', '--use-draft', '--json'],
+      { stdout, stderr, gmail, ledgerFile, now: () => NOW + 5000 },
+    ));
+    assert.equal(sent.code, 0, sent.err);
+    assert.deepEqual(sentDrafts, ['dr-1']);
+    assert.equal(JSON.parse(sent.out).resolution, 'edited_before_send');
+    assert.equal(JSON.parse(sent.out).from, 'support@example.com');
+
+    // 4. support-ledger skip cleans up any unsent Gmail Draft cleanly.
+    const propSkip = await capture((stdout, stderr) => supportPropose.main(
+      ['msg-g2', '--no-chat', '--body', 'Will be skipped', '--json'],
+      { stdout, stderr, gmail, db, workCollection: 'work', ledgerFile, now: () => NOW + 6000 },
+    ));
+    assert.equal(JSON.parse(propSkip.out).gmailDraftId, 'dr-2');
+    const skipRes = await capture((stdout, stderr) => supportLedger.main(
+      ['skip', 'msg-g2', '--reason', 'Colleague handled', '--json'],
+      { stdout, stderr, gmail, ledgerFile, now: () => NOW + 7000 },
+    ));
+    assert.equal(skipRes.code, 0, skipRes.err);
+    assert.deepEqual(deletedDrafts, ['dr-2']);
+
+    // 5. Missing gmail.compose scope during rollout warns cleanly without failing support-propose.
+    const noComposeGmail = {
+      ...gmail,
+      createReplyDraft: async () => { throw Object.assign(new Error('missing gmail.compose'), { kind: 'scope' }); },
+    };
+    const warnProp = await capture((stdout, stderr) => supportPropose.main(
+      ['msg-g3', '--space', 'spaces/AAA', '--body', 'Fallback draft', '--json'],
+      { stdout, stderr, gmail: noComposeGmail, db, workCollection: 'work', ledgerFile, now: () => NOW + 8000 },
+    ));
+    assert.equal(warnProp.code, 0, warnProp.err);
+    assert.match(JSON.parse(warnProp.out).gmailDraftWarning, /gmail\.compose/);
+
+    // 6. If a colleague already hit Send in Gmail Drafts (draft 404 + newer team reply in thread), gmail-reply --use-draft records sent_in_gmail without duplicating!
+    await capture((stdout, stderr) => supportPropose.main(
+      ['msg-g4', '--no-chat', '--from', 'support@example.com', '--body', 'Draft to send manually', '--json'],
+      { stdout, stderr, gmail, db, workCollection: 'work', ledgerFile, now: () => NOW + 9000 },
+    ));
+    draftStore.clear();
+    threadMessages = [
+      { ...SAMPLE_MESSAGE, id: 'msg-g4' },
+      { ...SAMPLE_MESSAGE, id: 'msg-manual-sent', from: 'support@example.com', text: 'Already sent from Gmail Drafts!' },
+    ];
+    const dedup = await capture((stdout, stderr) => gmailReply.main(
+      ['msg-g4', '--use-draft', '--json'],
+      { stdout, stderr, gmail, ledgerFile, now: () => NOW + 10_000 },
+    ));
+    assert.equal(dedup.code, 0, dedup.err);
+    assert.equal(JSON.parse(dedup.out).resolution, 'sent_in_gmail');
   });
 });

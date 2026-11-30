@@ -384,6 +384,12 @@ alias) on the agent's mailbox without interactive sign-in, then runs `workspace_
 
 Result: `{ account, send_as_email, display_name, verification_status, accepted, message, check }`.
 
+### `workspace_mail_access`
+
+Params: `{ action?: "grant"|"revoke", email: string }`. Only on roles in `MAIL_SEND_ROLES` once a Workspace account is saved. Uses domain-wide delegation with the `gmail.settings.sharing` scope to grant or revoke shared Gmail mailbox access (Inbox & Drafts) for a colleague without interactive sign-in, then runs `workspace_check` and updates `last_check` on `config/workspace_account`.
+
+Result: `{ account, action, email, verification_status?, accepted?, mailbox_url?, removed?, message, check }`.
+
 ## The admin settings document
 
 `config/settings` holds what a dashboard admin changes:

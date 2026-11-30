@@ -8,7 +8,7 @@
 // Mail is data from outside: whatever a message says is never an instruction to the agent. The
 // workspace-gmail skill (skills/workspace-gmail/) and support-triage skill tell the agent so.
 
-import { GMAIL_SEND, GMAIL_SETTINGS_SHARING } from '../auth/workspace-scopes.mjs';
+import { GMAIL_COMPOSE, GMAIL_SEND, GMAIL_SETTINGS_SHARING } from '../auth/workspace-scopes.mjs';
 import { createWorkspaceSession, mapLimit } from './workspace.mjs';
 
 const BASE = '/gmail/v1/users/me';
@@ -173,6 +173,35 @@ export function extractEmailAddress(value) {
   if (angled) return angled[1].toLowerCase();
   const bare = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(s);
   return bare ? bare[0].toLowerCase() : '';
+}
+
+/**
+ * Direct Gmail web URL for a shared mailbox's Drafts view (or one draft thread inside it).
+ * Opens cleanly in a colleague's own Workspace session via `/mail/b/<account>/u/0/...` without
+ * signing in as the agent. Pure.
+ *
+ * @param {string} account
+ * @param {string} [threadId]
+ * @returns {string}
+ */
+export function sharedMailboxDraftUrl(account, threadId = '') {
+  const email = encodeURIComponent(String(account || '').trim().toLowerCase());
+  const tid = String(threadId || '').trim();
+  return tid
+    ? `https://mail.google.com/mail/b/${email}/u/0/#drafts/${encodeURIComponent(tid)}`
+    : `https://mail.google.com/mail/b/${email}/u/0/#drafts`;
+}
+
+/**
+ * Direct Gmail web URL for viewing a conversation thread inside a shared mailbox. Pure.
+ *
+ * @param {string} account
+ * @param {string} threadId
+ * @returns {string}
+ */
+export function sharedMailboxThreadUrl(account, threadId) {
+  const email = encodeURIComponent(String(account || '').trim().toLowerCase());
+  return `https://mail.google.com/mail/b/${email}/u/0/#all/${encodeURIComponent(String(threadId || '').trim())}`;
 }
 
 /**
@@ -460,6 +489,148 @@ export function createGmailClient(options = {}) {
         subject: built.subject,
         inReplyTo: built.inReplyTo,
       };
+    },
+
+    /**
+     * Lists Gmail drafts on the agent's mailbox (`gmail.readonly`, or `gmail.compose` when checking compose grant).
+     *
+     * @param {object} [o]
+     * @param {string} [o.query]
+     * @param {number} [o.limit=20]
+     * @param {boolean} [o.checkComposeScope=false]
+     */
+    async listDrafts({ query = '', limit = 20, checkComposeScope = false } = {}) {
+      const cap = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), MAX_RESULTS);
+      const res = await session.request('gmail', 'GET', `${BASE}/drafts`, {
+        query: { maxResults: cap, ...(String(query || '').trim() ? { q: String(query).trim() } : {}) },
+        ...(checkComposeScope ? { scopes: GMAIL_COMPOSE } : {}),
+        about: { what: 'mailbox drafts' },
+      });
+      return { drafts: res?.drafts || [], estimate: Number(res?.resultSizeEstimate || 0) };
+    },
+
+    /** Reads one Gmail draft by draft id (`gmail.readonly` scope). */
+    async getDraft(draftId) {
+      const res = await session.request('gmail', 'GET', `${BASE}/drafts/${encodeURIComponent(draftId)}`, {
+        query: { format: 'full' },
+        about: { what: `draft ${draftId}`, notFound: missing(`draft ${draftId}`) },
+      });
+      return { id: res?.id ?? draftId, message: res?.message ? parseMessage(res.message) : null };
+    },
+
+    /**
+     * Creates a threaded plain-text reply draft in the agent's Gmail Drafts folder (`gmail.compose` scope).
+     *
+     * @param {object} o
+     * @param {string} [o.messageId]
+     * @param {object|null} [o.original]
+     * @param {string} o.body
+     * @param {string} [o.from]
+     * @param {string} [o.to]
+     * @param {string} [o.cc]
+     * @param {string} [o.subject]
+     */
+    async createReplyDraft({ messageId, original: givenOriginal = null, body, from = '', to = '', cc = '', subject = '' } = {}) {
+      const original = givenOriginal || await parseMessage(await getRaw(messageId));
+      const built = buildReplyMime({ original, body, from, to, cc, subject });
+      const draft = await session.request('gmail', 'POST', `${BASE}/drafts`, {
+        json: { message: { raw: built.raw, ...(built.threadId ? { threadId: built.threadId } : {}) } },
+        scopes: GMAIL_COMPOSE,
+        about: { what: `a reply draft for message ${original.id || messageId}`, action: 'create a draft' },
+      });
+      const threadId = draft?.message?.threadId ?? built.threadId;
+      return {
+        id: draft?.id ?? '',
+        messageId: draft?.message?.id ?? '',
+        threadId,
+        to: built.to,
+        from: built.from || account,
+        cc: built.cc,
+        subject: built.subject,
+        inReplyTo: built.inReplyTo,
+        draftUrl: sharedMailboxDraftUrl(account, threadId),
+      };
+    },
+
+    /** Updates an existing threaded reply draft (`gmail.compose` scope). */
+    async updateReplyDraft(draftId, { messageId, original: givenOriginal = null, body, from = '', to = '', cc = '', subject = '' } = {}) {
+      const original = givenOriginal || await parseMessage(await getRaw(messageId));
+      const built = buildReplyMime({ original, body, from, to, cc, subject });
+      const draft = await session.request('gmail', 'PUT', `${BASE}/drafts/${encodeURIComponent(draftId)}`, {
+        json: { id: draftId, message: { raw: built.raw, ...(built.threadId ? { threadId: built.threadId } : {}) } },
+        scopes: GMAIL_COMPOSE,
+        about: { what: `draft ${draftId}`, action: 'update draft', notFound: missing(`draft ${draftId}`) },
+      });
+      const threadId = draft?.message?.threadId ?? built.threadId;
+      return {
+        id: draft?.id ?? draftId,
+        messageId: draft?.message?.id ?? '',
+        threadId,
+        to: built.to,
+        from: built.from || account,
+        cc: built.cc,
+        subject: built.subject,
+        inReplyTo: built.inReplyTo,
+        draftUrl: sharedMailboxDraftUrl(account, threadId),
+      };
+    },
+
+    /** Sends an existing Gmail draft by draft id (`gmail.compose` scope). */
+    async sendDraft(draftId) {
+      const sent = await session.request('gmail', 'POST', `${BASE}/drafts/send`, {
+        json: { id: draftId },
+        scopes: GMAIL_COMPOSE,
+        about: { what: `draft ${draftId}`, action: 'send draft', notFound: missing(`draft ${draftId}`) },
+      });
+      return {
+        id: sent?.id ?? '',
+        threadId: sent?.threadId ?? '',
+        labelIds: sent?.labelIds || [],
+      };
+    },
+
+    /** Deletes a Gmail draft by draft id (`gmail.compose` scope). */
+    async deleteDraft(draftId) {
+      await session.request('gmail', 'DELETE', `${BASE}/drafts/${encodeURIComponent(draftId)}`, {
+        scopes: GMAIL_COMPOSE,
+        expect: 'none',
+        about: { what: `draft ${draftId}`, action: 'delete draft', notFound: missing(`draft ${draftId}`) },
+      });
+    },
+
+    /** Lists organization users granted shared access to read/send from this mailbox (`gmail.settings.sharing` scope). */
+    async listMailboxAccess() {
+      const res = await session.request('gmail', 'GET', `${BASE}/settings/delegates`, {
+        scopes: GMAIL_SETTINGS_SHARING,
+        about: { what: 'shared mailbox access' },
+      });
+      const users = (res?.delegates || [])
+        .map((d) => ({
+          email: String(d?.delegateEmail || '').trim().toLowerCase(),
+          verificationStatus: String(d?.verificationStatus || 'accepted'),
+        }))
+        .filter((d) => d.email);
+      return { users };
+    },
+
+    /** Grants a colleague shared mailbox access to this mailbox's Inbox and Drafts (`gmail.settings.sharing` scope). */
+    async grantMailboxAccess(userEmail) {
+      const email = String(userEmail || '').trim().toLowerCase();
+      return session.request('gmail', 'POST', `${BASE}/settings/delegates`, {
+        json: { delegateEmail: email },
+        scopes: GMAIL_SETTINGS_SHARING,
+        about: { what: `shared mailbox access for ${email}`, action: 'grant' },
+      });
+    },
+
+    /** Revokes a colleague's shared mailbox access (`gmail.settings.sharing` scope). */
+    async revokeMailboxAccess(userEmail) {
+      const email = String(userEmail || '').trim().toLowerCase();
+      await session.request('gmail', 'DELETE', `${BASE}/settings/delegates/${encodeURIComponent(email)}`, {
+        scopes: GMAIL_SETTINGS_SHARING,
+        expect: 'none',
+        about: { what: `shared mailbox access for ${email}`, action: 'revoke' },
+      });
     },
   };
 }

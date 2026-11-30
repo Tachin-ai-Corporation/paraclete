@@ -9,7 +9,7 @@ import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { makeAddress } from '../../../../agent/providers/channel.mjs';
 import { parseDriveLink } from '../../../../agent/providers/drive.mjs';
 import { createDocsClient, renderDocument } from '../../../../agent/providers/workspace-docs.mjs';
-import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
+import { createGmailClient, extractEmailAddress, sharedMailboxDraftUrl } from '../../../../agent/providers/workspace-gmail.mjs';
 import { createSheetsClient, tabRange } from '../../../../agent/providers/workspace-sheets.mjs';
 import { WORK_SCHEMA } from '../../../../agent/work/work-schema.mjs';
 import { validate } from '../../../../agent/work/validate-schema.mjs';
@@ -259,7 +259,38 @@ export async function main(argv, deps = {}) {
       checks.push({ check: 'soc2_sheet', ok: false, error: err.message });
     }
 
-    // 5. Google Chat review space validation (and optional test notification)
+    // 5. Gmail Drafts capability (gmail.compose) & shared mailbox access check
+    try {
+      let draftCount = 0;
+      if (typeof gmail.listDrafts === 'function') {
+        const draftsRes = await gmail.listDrafts({ limit: 1, checkComposeScope: true });
+        draftCount = Array.isArray(draftsRes?.drafts) ? draftsRes.drafts.length : 0;
+      }
+      let accessList = [];
+      if (typeof gmail.listMailboxAccess === 'function') {
+        try {
+          const accessRes = await gmail.listMailboxAccess();
+          accessList = (accessRes?.users || []).map((u) => u.email).filter(Boolean);
+        } catch {
+          // Best-effort listing only.
+        }
+      }
+      const draftsUrl = sharedMailboxDraftUrl(gmail.account);
+      const accessNote = accessList.length
+        ? `Shared mailbox access granted to: ${accessList.join(', ')} (Drafts URL: ${draftsUrl}).`
+        : `No staff emails have shared mailbox access yet — add support staff in Settings -> Workspace -> Shared mailbox access so colleagues can open ${draftsUrl} without signing in as ${gmail.account}.`;
+      checks.push({
+        check: 'gmail_drafts',
+        ok: true,
+        draftsUrl,
+        sharedWith: accessList,
+        detail: `Gmail Drafts enabled (${draftCount}+ draft(s) visible). ${accessNote}`,
+      });
+    } catch (err) {
+      checks.push({ check: 'gmail_drafts', ok: false, error: err.message });
+    }
+
+    // 6. Google Chat review space validation (and optional test notification)
     const address = makeAddress('gchat', { space: args.space });
     if (!address.space || !/^spaces\/[A-Za-z0-9_-]+$/.test(address.space)) {
       checks.push({ check: 'chat_space', ok: false, error: `'${args.space}' is not a valid Google Chat space (expected spaces/<id>).` });

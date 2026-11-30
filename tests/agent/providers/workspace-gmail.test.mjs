@@ -6,6 +6,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createGmailClient, parseMessage, htmlToText, decodeEntities, extractEmailAddress, encodeHeaderValue, buildReplyMime,
+  sharedMailboxDraftUrl, sharedMailboxThreadUrl,
 } from '../../../agent/providers/workspace-gmail.mjs';
 import { INSTANCE, json, googleError, fakeTokens, fakeGoogle } from './workspace-fakes.mjs';
 
@@ -196,5 +197,49 @@ describe('sending threaded replies', () => {
     assert.equal(google.calls[1].json().threadId, 't1');
     const rawMime = Buffer.from(google.calls[1].json().raw, 'base64url').toString('utf8');
     assert.match(rawMime, /^From: support@example\.com/m);
+  });
+
+  test('sharedMailbox URLs, threaded drafts (create/update/send/delete), and shared mailbox access calls use expected scopes', async () => {
+    assert.equal(sharedMailboxDraftUrl('Agent@Example.com', 't1'), 'https://mail.google.com/mail/b/agent%40example.com/u/0/#drafts/t1');
+    assert.equal(sharedMailboxDraftUrl('Agent@Example.com'), 'https://mail.google.com/mail/b/agent%40example.com/u/0/#drafts');
+    assert.equal(sharedMailboxThreadUrl('agent@example.com', 't1'), 'https://mail.google.com/mail/b/agent%40example.com/u/0/#all/t1');
+
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/drafts', () => json({ drafts: [{ id: 'r-1' }], resultSizeEstimate: 1 })],
+      ['GET', '/gmail/v1/users/me/messages/m1', () => json(MESSAGE)],
+      ['POST', '/gmail/v1/users/me/drafts', () => json({ id: 'd-1', message: { id: 'dm-1', threadId: 't1' } })],
+      ['PUT', '/gmail/v1/users/me/drafts/d-1', () => json({ id: 'd-1', message: { id: 'dm-2', threadId: 't1' } })],
+      ['GET', '/gmail/v1/users/me/drafts/d-1', () => json({ id: 'd-1', message: { id: 'dm-2', threadId: 't1', payload: { mimeType: 'text/plain', headers: [], body: { data: b64('Edited in Gmail') } } } })],
+      ['POST', '/gmail/v1/users/me/drafts/send', () => json({ id: 'sent-2', threadId: 't1', labelIds: ['SENT'] })],
+      ['DELETE', '/gmail/v1/users/me/drafts/d-1', () => new Response(null, { status: 204 })],
+      ['GET', '/gmail/v1/users/me/settings/delegates', () => json({ delegates: [{ delegateEmail: 'Staff@Example.com', verificationStatus: 'accepted' }] })],
+      ['POST', '/gmail/v1/users/me/settings/delegates', () => json({ delegateEmail: 'two@example.com', verificationStatus: 'accepted' })],
+      ['DELETE', '/gmail/v1/users/me/settings/delegates/two%40example.com', () => new Response(null, { status: 204 })],
+    ]);
+    const g = client(google);
+
+    const listed = await g.listDrafts({ checkComposeScope: true });
+    assert.equal(listed.drafts.length, 1);
+    assert.equal(google.calls[0].headers.Authorization, 'Bearer tok-gmail.compose');
+
+    const created = await g.createReplyDraft({ messageId: 'm1', from: 'support@example.com', body: 'First draft' });
+    assert.equal(created.id, 'd-1');
+    assert.equal(created.draftUrl, 'https://mail.google.com/mail/b/agent%40example.com/u/0/#drafts/t1');
+
+    const updated = await g.updateReplyDraft('d-1', { messageId: 'm1', from: 'support@example.com', body: 'Second draft' });
+    assert.equal(updated.messageId, 'dm-2');
+
+    const fetched = await g.getDraft('d-1');
+    assert.equal(fetched.message.text, 'Edited in Gmail');
+
+    const sentDraft = await g.sendDraft('d-1');
+    assert.equal(sentDraft.id, 'sent-2');
+
+    await g.deleteDraft('d-1');
+
+    const access = await g.listMailboxAccess();
+    assert.deepEqual(access.users, [{ email: 'staff@example.com', verificationStatus: 'accepted' }]);
+    await g.grantMailboxAccess('two@example.com');
+    await g.revokeMailboxAccess('two@example.com');
   });
 });

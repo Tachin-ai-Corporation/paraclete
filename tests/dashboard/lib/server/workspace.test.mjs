@@ -162,7 +162,7 @@ test('the suggested address', () => {
   assert.equal(suggestAccount('Ada', ''), null);
 });
 
-test('the support-specialist setup adds gmail.send and gmail.settings.sharing to the Admin console scope list', async (t) => {
+test('the support-specialist setup adds gmail.send, gmail.compose, and gmail.settings.sharing to the Admin console scope list', async (t) => {
   const iam = fakeIam();
   const dash = await startDashboard({
     env: { PARACLETE_WORKSPACE_ROLE: 'true', PARACLETE_ROLE: 'support-specialist', PARACLETE_AGENT_NAME: 'Support Agent' },
@@ -171,10 +171,11 @@ test('the support-specialist setup adds gmail.send and gmail.settings.sharing to
   t.after(dash.stop);
   const setup = await readWorkspaceSetup(dash.runtime, admin);
   assert.equal(setup.can_manage_send_as, true);
-  assert.equal(setup.scopes.length, 11);
+  assert.equal(setup.scopes.length, 12);
   assert.ok(setup.scopes.includes('https://www.googleapis.com/auth/gmail.send'));
+  assert.ok(setup.scopes.includes('https://www.googleapis.com/auth/gmail.compose'));
   assert.ok(setup.scopes.includes('https://www.googleapis.com/auth/gmail.settings.sharing'));
-  assert.deepEqual(setup.apis.find((a) => a.api === 'gmail').scopes, ['gmail.readonly', 'gmail.send', 'gmail.settings.sharing']);
+  assert.deepEqual(setup.apis.find((a) => a.api === 'gmail').scopes, ['gmail.readonly', 'gmail.send', 'gmail.compose', 'gmail.settings.sharing']);
 
   const checkWithSendAs = await checkWorkspace({
     account: 'agent@example.com',
@@ -188,8 +189,10 @@ test('the support-specialist setup adds gmail.send and gmail.settings.sharing to
   const adminView = await readWorkspace(dash.runtime, admin);
   const memberView = await readWorkspace(dash.runtime, member);
   assert.equal(adminView.last_check.apis.find((a) => a.api === 'gmail').send_as.length, 1);
+  assert.deepEqual(adminView.last_check.apis.find((a) => a.api === 'gmail').mail_access, []);
   assert.equal('send_as' in memberView.last_check.apis.find((a) => a.api === 'gmail'), false);
   assert.ok(ADMIN_COMMANDS.includes('workspace_send_as'));
+  assert.ok(ADMIN_COMMANDS.includes('workspace_mail_access'));
 });
 
 test('the role flag, the commands and the names the dashboard shares with the VM and the installer', () => {

@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
+import { createGmailClient } from '../../../../agent/providers/workspace-gmail.mjs';
 
 export const USAGE = [
   'Usage: support-ledger check <message-id> [<message-id> ...] [--json]',
@@ -240,7 +241,8 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
-    const file = deps.ledgerFile || ledgerPath(deps.runtime || createCliRuntime({ stderr }));
+    const runtime = deps.runtime || ((!deps.ledgerFile) ? createCliRuntime({ stderr }) : null);
+    const file = deps.ledgerFile || ledgerPath(runtime);
 
     if (args.sub === 'check') {
       const ledger = loadLedger(file);
@@ -294,6 +296,7 @@ export async function main(argv, deps = {}) {
         ...(entry.replyTo ? [`Reply-To: ${entry.replyTo}`] : []),
         ...(entry.subject ? [`Subject: ${entry.subject}`] : []),
         ...(entry.space ? [`Chat space: ${entry.space}${entry.chatThread ? ` | thread ${entry.chatThread}` : ''}`] : []),
+        ...(entry.gmailDraftId ? [`Gmail draft: ${entry.gmailDraftId}${entry.gmailDraftUrl ? ` | ${entry.gmailDraftUrl}` : ''}`] : []),
         ...(entry.sentMessageId ? [`Sent Gmail id: ${entry.sentMessageId}${entry.sentAt ? ` at ${entry.sentAt}` : ''}`] : []),
         ...(entry.skipReason ? [`Skip reason: ${entry.skipReason}`] : []),
         `Updated: ${entry.updatedAt || 'unknown'}`,
@@ -327,6 +330,21 @@ export async function main(argv, deps = {}) {
 
     const updatedAt = new Date(now()).toISOString();
     const ledger = loadLedger(file);
+    const draftIdsToDelete = args.ids
+      .map((id) => ledger.entries[id]?.gmailDraftId)
+      .filter(Boolean);
+    if (draftIdsToDelete.length > 0 && (deps.gmail || runtime)) {
+      try {
+        const gmail = deps.gmail || createGmailClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch });
+        if (typeof gmail.deleteDraft === 'function') {
+          for (const draftId of draftIdsToDelete) {
+            await gmail.deleteDraft(draftId).catch(() => {});
+          }
+        }
+      } catch {
+        // Best-effort draft cleanup only: never block skipping when offline or compose scope is absent.
+      }
+    }
     const savedEntries = args.ids.map((id) => {
       const existing = ledger.entries[id] || null;
       const next = {
@@ -336,6 +354,7 @@ export async function main(argv, deps = {}) {
         resolution: 'skipped',
         skipReason: args.reason,
         soc2: Boolean(args.soc2 || existing?.soc2),
+        gmailDraftId: null,
         updatedAt,
       };
       ledger.entries[id] = next;

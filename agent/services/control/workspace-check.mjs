@@ -20,7 +20,7 @@
 
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
 import {
-  WORKSPACE_APIS, MAIL_SEND_ROLES, workspaceScopesFor, workspaceApisFor, chatAppPage,
+  WORKSPACE_APIS, MAIL_SEND_ROLES, GMAIL_READ, GMAIL_SETTINGS_SHARING, workspaceScopesFor, workspaceApisFor, chatAppPage,
 } from '../../auth/workspace-scopes.mjs';
 import { checkWorkspaceAccount, signerFor } from './workspace-account.mjs';
 
@@ -36,6 +36,7 @@ const CHAT_SELF_URL = 'https://chat.googleapis.com/v1/spaces:findDirectMessage?n
 const CALL_TIMEOUT_MS = 15_000;
 const MAX_ERROR_CHARS = 300;
 const GMAIL_SEND_AS_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs';
+const GMAIL_DELEGATES_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/settings/delegates';
 
 const list = (scopes) => (Array.isArray(scopes) ? scopes : String(scopes ?? '').split(/\s+/)).filter(Boolean);
 
@@ -239,6 +240,32 @@ async function gmailSendAsStatus({ token, account, fetch }) {
 }
 
 /**
+ * Best-effort summary of shared Gmail mailbox access (users allowed to open the agent's Inbox &
+ * Drafts without signing in as the agent) on mail-sending roles (`support-specialist`).
+ */
+async function gmailMailAccessStatus({ token, fetch }) {
+  try {
+    const response = await fetch(GMAIL_DELEGATES_URL, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    const list = Array.isArray(body?.delegates) ? body.delegates : [];
+    return {
+      mail_access: list
+        .map((d) => ({
+          email: String(d?.delegateEmail || '').trim().toLowerCase(),
+          verification_status: String(d?.verificationStatus || 'accepted'),
+        }))
+        .filter((d) => d.email),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The signer's OAuth client ID, the number an admin enters in the Admin console, as IAM reports it.
  * Best effort: null when IAM does not answer.
  */
@@ -321,6 +348,18 @@ export async function checkWorkspace({ account: value, project, role = null, fet
     if (lacking.length) {
       entry.error = `the domain-wide delegation entry lacks ${lacking.join(', ')}`;
       entry.fix = `Edit the entry for client ID ${clientId || `of ${signer}`} at ${DELEGATION_PAGE} and add ${lacking.join(', ')}: paste the full scope list again. A change can take a few minutes to apply.`;
+      if (api.api === 'gmail' && MAIL_SEND_ROLES.includes(role)) {
+        if (!lacking.some((s) => GMAIL_READ.includes(s))) {
+          const readMint = await mint([...GMAIL_READ]);
+          const sendAsInfo = readMint.token ? await gmailSendAsStatus({ token: readMint.token, account, fetch }) : null;
+          if (sendAsInfo) entry.send_as = sendAsInfo.send_as;
+        }
+        if (!lacking.some((s) => GMAIL_SETTINGS_SHARING.includes(s))) {
+          const shareMint = await mint([...GMAIL_SETTINGS_SHARING]);
+          const accessInfo = shareMint.token ? await gmailMailAccessStatus({ token: shareMint.token, fetch }) : null;
+          if (accessInfo) entry.mail_access = accessInfo.mail_access;
+        }
+      }
       continue;
     }
     const minted = await mint(api.scopes);
@@ -344,6 +383,14 @@ export async function checkWorkspace({ account: value, project, role = null, fet
         if (info) {
           entry.note = info.note;
           entry.send_as = info.send_as;
+        }
+        const accessInfo = await gmailMailAccessStatus({ token: minted.token, fetch });
+        if (accessInfo) {
+          entry.mail_access = accessInfo.mail_access;
+          if (accessInfo.mail_access.length > 0) {
+            const accessNote = `Shared mailbox access: ${accessInfo.mail_access.map((d) => d.email).join(', ')}.`;
+            entry.note = entry.note ? `${entry.note} ${accessNote}` : accessNote;
+          }
         }
       }
       continue;
