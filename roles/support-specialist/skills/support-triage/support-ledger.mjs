@@ -14,7 +14,7 @@ export const USAGE = [
   'Usage: support-ledger check <message-id> [<message-id> ...] [--json]',
   '       support-ledger get <message-id> [--json]',
   '       support-ledger list [--status <status>] [--limit <n>] [--json]',
-  '       support-ledger skip <message-id> --reason "<why>" [--soc2] [--json]',
+  '       support-ledger skip <message-id> [<message-id> ...] --reason "<why>" [--soc2] [--json]',
   '       support-ledger stats [--days <n>] [--json]',
 ].join('\n');
 
@@ -144,11 +144,12 @@ export function parseArgs(argv) {
     return { sub, status: values.status || null, limit, json };
   }
 
-  if (rest.length !== 1) return { error: 'skip needs exactly one Gmail message id' };
-  if (!VALID_ID.test(rest[0])) return { error: `'${rest[0]}' is not a valid Gmail message id` };
+  if (!rest.length) return { error: 'skip needs at least one Gmail message id' };
+  const bad = rest.find((id) => !VALID_ID.test(id));
+  if (bad) return { error: `'${bad}' is not a valid Gmail message id` };
   const reason = String(values.reason || '').trim();
   if (!reason) return { error: 'skip requires --reason "<why>"' };
-  return { sub, id: rest[0], reason, soc2: values.soc2 === true, json };
+  return { sub, ids: rest, id: rest[0], reason, soc2: values.soc2 === true, json };
 }
 
 /** Computes outcome & quality metrics across stored triage ledger entries. */
@@ -298,6 +299,7 @@ export async function main(argv, deps = {}) {
         `Updated: ${entry.updatedAt || 'unknown'}`,
       ];
       if (entry.proposedBody) lines.push('', 'Proposed reply:', entry.proposedBody);
+      else if (entry.lastDryRun?.previewBody) lines.push('', 'Dry-run preview reply:', entry.lastDryRun.previewBody);
       if (entry.sentBody) lines.push('', 'Sent reply:', entry.sentBody);
       stdout.write(`${lines.join('\n')}\n`);
       return 0;
@@ -324,19 +326,34 @@ export async function main(argv, deps = {}) {
     }
 
     const updatedAt = new Date(now()).toISOString();
-    const existing = getEntry(file, args.id);
-    const saved = upsertEntry(file, args.id, {
-      status: 'skipped',
-      resolution: 'skipped',
-      skipReason: args.reason,
-      soc2: Boolean(args.soc2 || existing?.soc2),
-      updatedAt,
+    const ledger = loadLedger(file);
+    const savedEntries = args.ids.map((id) => {
+      const existing = ledger.entries[id] || null;
+      const next = {
+        ...(existing || { messageId: id }),
+        messageId: id,
+        status: 'skipped',
+        resolution: 'skipped',
+        skipReason: args.reason,
+        soc2: Boolean(args.soc2 || existing?.soc2),
+        updatedAt,
+      };
+      ledger.entries[id] = next;
+      return next;
     });
+    saveLedger(file, ledger);
     if (args.json) {
-      stdout.write(`${JSON.stringify(saved, null, 2)}\n`);
+      const out = savedEntries.length === 1
+        ? { ...savedEntries[0], count: 1, entries: savedEntries }
+        : { status: 'skipped', count: savedEntries.length, reason: args.reason, entries: savedEntries };
+      stdout.write(`${JSON.stringify(out, null, 2)}\n`);
       return 0;
     }
-    stdout.write(`Marked ${args.id} skipped: ${args.reason}\n`);
+    if (savedEntries.length === 1) {
+      stdout.write(`Marked ${savedEntries[0].messageId} skipped: ${args.reason}\n`);
+    } else {
+      stdout.write(`Marked ${savedEntries.length} messages skipped (${args.ids.join(', ')}): ${args.reason}\n`);
+    }
     return 0;
   } catch (err) {
     return fail(err.message);

@@ -66,6 +66,20 @@ describe('support-ledger', () => {
 
     const bad = await capture((stdout, stderr) => supportLedger.main(['bad-cmd'], { stdout, stderr, ledgerFile }));
     assert.equal(bad.code, 2);
+
+    const multiSkip = await capture((stdout, stderr) => supportLedger.main(
+      ['skip', 'msg-201', 'msg-202', 'msg-203', '--reason', 'Historical test mail', '--json'],
+      { stdout, stderr, ledgerFile, now: () => NOW + 1000 },
+    ));
+    assert.equal(multiSkip.code, 0, multiSkip.err);
+    const multiOut = JSON.parse(multiSkip.out);
+    assert.equal(multiOut.count, 3);
+    assert.deepEqual(multiOut.entries.map((e) => e.messageId), ['msg-201', 'msg-202', 'msg-203']);
+    const checkMulti = await capture((stdout, stderr) => supportLedger.main(
+      ['check', 'msg-201', 'msg-202', 'msg-203', '--json'],
+      { stdout, stderr, ledgerFile },
+    ));
+    assert.deepEqual(JSON.parse(checkMulti.out).entries.map((e) => e.status), ['skipped', 'skipped', 'skipped']);
   });
 });
 
@@ -246,6 +260,21 @@ describe('gmail-reply', () => {
     ));
     assert.equal(JSON.parse(checkDry.out).entries[0].status, 'new');
 
+    const getDry = await capture((stdout, stderr) => supportLedger.main(
+      ['get', 'msg-dry'],
+      { stdout, stderr, ledgerFile },
+    ));
+    assert.equal(getDry.code, 0);
+    assert.match(getDry.out, /Dry-run preview reply:\nPreview draft/);
+
+    // Approving a dry-run preview via --use-draft promotes cleanly to sent (approved_as_is).
+    const approveDry = await capture((stdout, stderr) => gmailReply.main(
+      ['msg-dry', '--from', 'support@example.com', '--use-draft', '--json'],
+      { stdout, stderr, gmail, ledgerFile, now: () => NOW + 60_000 },
+    ));
+    assert.equal(approveDry.code, 0, approveDry.err);
+    assert.equal(JSON.parse(approveDry.out).resolution, 'approved_as_is');
+
     // Approved without edits -> approved_as_is
     await capture((stdout, stderr) => supportPropose.main(
       ['msg-1', '--space', 'spaces/AAA', '--body', 'Clean draft', '--json'],
@@ -280,12 +309,12 @@ describe('gmail-reply', () => {
     ));
     assert.equal(stats.code, 0, stats.err);
     const parsedStats = JSON.parse(stats.out);
-    assert.equal(parsedStats.total, 3);
-    assert.equal(parsedStats.dryRunPreviews, 1);
-    assert.equal(parsedStats.byResolution.approved_as_is, 1);
+    assert.equal(parsedStats.total, 4);
+    assert.equal(parsedStats.dryRunPreviews, 0);
+    assert.equal(parsedStats.byResolution.approved_as_is, 2);
     assert.equal(parsedStats.byResolution.edited_before_send, 1);
     assert.equal(parsedStats.byResolution.auto_replied, 1);
-    assert.equal(parsedStats.unmodifiedApprovalRate, 0.5);
+    assert.equal(Math.round(parsedStats.unmodifiedApprovalRate * 100), 67);
     assert.equal(parsedStats.medianReviewLatencySeconds, 180);
     assert.equal(parsedStats.recentEdited[0].messageId, 'msg-2');
   });
@@ -302,12 +331,17 @@ describe('support-preflight', () => {
     };
     const sheets = {
       account: 'agent@example.com',
-      file: async () => ({ id: 'sheet-1', name: 'SOC 2 Log', ownedByMe: true }),
+      file: async () => ({ id: 'sheet-1', name: 'SOC 2 Log', ownedByMe: true, webViewLink: 'https://docs.google.com/spreadsheets/d/sheet-1' }),
       owns: (f) => f.ownedByMe === true,
       info: async () => ({ properties: { title: 'SOC 2 Log' }, sheets: [{ properties: { title: 'Log' } }] }),
       values: async () => ({ range: "'Log'!1:5", values: [['Timestamp', 'Message ID']] }),
       create: async ({ title }) => ({ id: 'new-sheet-1', name: title, webViewLink: 'https://docs.google.com/spreadsheets/d/new-sheet-1' }),
+      shareDomain: async (id, opts) => {
+        shareCalls.push({ id, ...opts });
+        return { permissionId: 'perm-1', ...opts };
+      },
     };
+    const shareCalls = [];
     const gmail = {
       account: 'agent@example.com',
       search: async () => ({ messages: [{ id: 'm1' }] }),
@@ -346,7 +380,7 @@ describe('support-preflight', () => {
     assert.equal(notOwnerCheck.ok, false);
     assert.match(notOwnerCheck.error, /--init-soc2-sheet/);
 
-    // --init-soc2-sheet creates an agent-owned sheet
+    // --init-soc2-sheet creates an agent-owned sheet and shares commenter access with the agent domain
     const initRun = await capture((stdout, stderr) => supportPreflight.main([
       '--intake', 'support@example.com',
       '--from', 'support@example.com',
@@ -356,6 +390,36 @@ describe('support-preflight', () => {
       '--json',
     ], { stdout, stderr, gmail, docs, sheets, db }));
     assert.equal(initRun.code, 0, initRun.err);
-    assert.equal(JSON.parse(initRun.out).createdSheet.id, 'new-sheet-1');
+    const initOut = JSON.parse(initRun.out);
+    assert.equal(initOut.createdSheet.id, 'new-sheet-1');
+    assert.deepEqual(initOut.createdSheet.sharedWithDomain, { domain: 'example.com', role: 'commenter' });
+    assert.deepEqual(shareCalls, [{ id: 'new-sheet-1', domain: 'example.com', role: 'commenter' }]);
+
+    // --no-share-domain skips domain permission creation; --share-domain overrides target domain
+    shareCalls.length = 0;
+    const noShareRun = await capture((stdout, stderr) => supportPreflight.main([
+      '--intake', 'support@example.com',
+      '--from', 'support@example.com',
+      '--space', 'spaces/AAA',
+      '--policy-doc', 'doc-1234567890',
+      '--init-soc2-sheet', 'SOC 2 Private Log',
+      '--no-share-domain',
+      '--json',
+    ], { stdout, stderr, gmail, docs, sheets, db }));
+    assert.equal(noShareRun.code, 0, noShareRun.err);
+    assert.equal(shareCalls.length, 0);
+
+    const customShareRun = await capture((stdout, stderr) => supportPreflight.main([
+      '--intake', 'support@example.com',
+      '--from', 'support@example.com',
+      '--space', 'spaces/AAA',
+      '--policy-doc', 'doc-1234567890',
+      '--soc2-sheet', 'sheet-1234567890',
+      '--share-domain', 'example.org',
+      '--share-role', 'reader',
+      '--json',
+    ], { stdout, stderr, gmail, docs, sheets, db }));
+    assert.equal(customShareRun.code, 0, customShareRun.err);
+    assert.deepEqual(shareCalls, [{ id: 'sheet-1234567890', domain: 'example.org', role: 'reader' }]);
   });
 });

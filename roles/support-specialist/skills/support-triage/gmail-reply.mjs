@@ -131,11 +131,12 @@ export async function main(argv, deps = {}) {
     }
 
     let bodyText;
+    const storedDraft = existing?.proposedBody || existing?.lastDryRun?.previewBody || '';
     if (args.useDraft) {
-      if (!existing?.proposedBody) {
+      if (!storedDraft) {
         return fail(`no stored proposed reply found for message ${args.id}; run support-propose first or pass --body/--stdin`, 1);
       }
-      bodyText = existing.proposedBody;
+      bodyText = storedDraft;
     } else if (args.stdin) {
       bodyText = String(deps.stdinText ?? readFileSync(0, 'utf8')).trim();
     } else {
@@ -164,11 +165,12 @@ export async function main(argv, deps = {}) {
     const at = new Date(now()).toISOString();
     const status = args.auto ? 'auto_replied' : 'sent';
     let resolution;
+    const referenceDraft = existing?.initialProposedBody || existing?.proposedBody || existing?.lastDryRun?.previewBody || '';
     if (args.auto) {
       resolution = 'auto_replied';
-    } else if (existing?.proposedBody) {
-      const initial = String(existing.initialProposedBody || existing.proposedBody).trim();
-      const unchanged = bodyText.trim() === initial && (existing.revision || 1) === 1;
+    } else if (referenceDraft) {
+      const initial = String(referenceDraft).trim();
+      const unchanged = bodyText.trim() === initial && (existing?.revision || 1) === 1;
       resolution = unchanged ? 'approved_as_is' : 'edited_before_send';
     } else {
       resolution = 'manual_reply';

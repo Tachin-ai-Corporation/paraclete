@@ -1,18 +1,24 @@
 #!/usr/bin/env node
-// roles/support-specialist/skills/support-triage/support-inbox.mjs: audits mailbox threads read-only, classifies unanswered vs replied vs automated conversations, and saves a local inbox snapshot.
+// roles/support-specialist/skills/support-triage/support-inbox.mjs: audits mailbox threads read-only,
+// classifies unanswered vs replied vs automated vs internal conversations, saves a local inbox snapshot,
+// and posts structured status briefings into a Google Chat review space through the mouth service.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
+import { makeAddress } from '../../../../agent/providers/channel.mjs';
 import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
+import { WORK_SCHEMA } from '../../../../agent/work/work-schema.mjs';
+import { validate } from '../../../../agent/work/validate-schema.mjs';
 import { ledgerPath, loadLedger } from './support-ledger.mjs';
 
 export const USAGE = [
   'Usage: support-inbox scan [--query "<q>"] [--intake <address>] [--our-domain <domain>] [--our-addresses "<a,b>"] [--days <n>] [--limit <n>] [--include-automated] [--json]',
   '       support-inbox status [--state <unanswered|replied|automated|internal|skipped|all>] [--limit <n>] [--json]',
   '       support-inbox thread <thread-or-message-id> [--intake <address>] [--our-domain <domain>] [--our-addresses "<a,b>"] [--max-chars <n>] [--json]',
+  '       support-inbox post --space <spaces/id> [--thread <spaces/id/threads/id>] [--title "<title>"] (--body "<text>" | --stdin) [--json]',
 ].join('\n');
 
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
@@ -345,6 +351,11 @@ export function parseArgs(argv) {
         state: { type: 'string' },
         'max-chars': { type: 'string' },
         'include-automated': { type: 'boolean' },
+        space: { type: 'string' },
+        thread: { type: 'string' },
+        title: { type: 'string' },
+        body: { type: 'string' },
+        stdin: { type: 'boolean' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -355,10 +366,27 @@ export function parseArgs(argv) {
   const { values, positionals } = parsed;
   if (values.help) return { help: true };
   const [sub, ...rest] = positionals;
-  if (!sub || !['scan', 'status', 'thread'].includes(sub)) {
-    return { error: sub ? `unknown subcommand '${sub}'` : 'a subcommand is required (scan, status, or thread)' };
+  if (!sub || !['scan', 'status', 'thread', 'post'].includes(sub)) {
+    return { error: sub ? `unknown subcommand '${sub}'` : 'a subcommand is required (scan, status, thread, or post)' };
   }
   const json = values.json === true;
+
+  if (sub === 'post') {
+    if (rest.length) return { error: 'post takes flags only, no positional arguments' };
+    const space = values.space ? values.space.trim() : '';
+    if (!space) return { error: '--space <spaces/id> is required' };
+    if (values.body !== undefined && values.stdin) return { error: 'use either --body or --stdin, not both' };
+    if (values.body === undefined && !values.stdin) return { error: 'post body is required: pass --body "<text>" or --stdin' };
+    return {
+      sub,
+      space,
+      thread: values.thread ? values.thread.trim() : null,
+      title: values.title ? values.title.trim() : '',
+      body: values.body,
+      stdin: values.stdin === true,
+      json,
+    };
+  }
 
   if (sub === 'scan') {
     if (rest.length) return { error: 'scan takes flags only, no positional arguments' };
@@ -432,10 +460,8 @@ async function resolveTeamIdentity(gmail, opts) {
     const email = extractEmailAddress(addr);
     if (!email) return;
     ourAddresses.add(email);
-    if (ourDomains.size === 0 || opts.ourDomains.length === 0) {
-      const dom = emailDomain(email);
-      if (dom && !CONSUMER_DOMAINS.has(dom)) ourDomains.add(dom);
-    }
+    const dom = emailDomain(email);
+    if (dom && !CONSUMER_DOMAINS.has(dom)) ourDomains.add(dom);
   };
   addAddress(gmail.account);
   if (opts.intake) addAddress(opts.intake);
@@ -560,6 +586,57 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
+    if (args.sub === 'post') {
+      const text = String(args.stdin ? (deps.stdinText ?? readFileSync(0, 'utf8')) : args.body).trim();
+      if (!text) return fail('post body cannot be empty', 2);
+      const address = makeAddress('gchat', { space: args.space, thread: args.thread });
+      if (!address.space || !/^spaces\/[A-Za-z0-9_-]+$/.test(address.space)) {
+        return fail(`'${args.space}' is not a valid Google Chat space name`, 2);
+      }
+      const runtime = deps.runtime || (!deps.db ? createCliRuntime({ stderr }) : null);
+      const db = deps.db || runtime.db;
+      const workCollection = deps.workCollection || runtime.collections.work;
+      const at = new Date(now()).toISOString();
+      const workId = `w-inbox-post-${now()}`;
+      const envelope = {
+        id: workId,
+        type: 'R',
+        parent_id: null,
+        status: 'complete',
+        intent: 'notification',
+        title: args.title || 'Support inbox status update',
+        instruction: `Post support inbox update to ${address.space}`,
+        accept_criteria: null,
+        context_summary: null,
+        output: text,
+        error: null,
+        children: [],
+        depends_on: [],
+        source_channel: 'gchat',
+        source_meta: { notification_type: 'inbox_update', address },
+        source_text: null,
+        created_at: at,
+        started_at: at,
+        completed_at: at,
+        updated_at: at,
+        iteration: 0,
+        project_id: null,
+        memory_written: true,
+        delivery_status: 'pending',
+        delivery_address: address,
+        platform_version: null,
+      };
+      const checked = validate(WORK_SCHEMA, envelope);
+      if (!checked.valid) {
+        throw new Error(`internal envelope validation failed: ${checked.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`);
+      }
+      await db.write(`${workCollection}/${workId}`, envelope);
+      const out = { workId, space: address.space, thread: address.thread, status: 'queued' };
+      if (args.json) stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+      else stdout.write(`Queued support inbox briefing ${workId} -> ${address.space}${address.thread ? ` (${address.thread})` : ''}.\n`);
+      return 0;
+    }
+
     const needsRuntime = (args.sub !== 'thread' && !deps.snapshotFile)
       || (args.sub !== 'status' && (!deps.ledgerFile || !deps.gmail));
     const runtime = deps.runtime || (needsRuntime ? createCliRuntime({ stderr }) : null);

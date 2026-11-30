@@ -101,4 +101,24 @@ describe('the client', () => {
     assert.ok(sent.includes(JSON.stringify({ name: 'Contacts', mimeType: GOOGLE_TYPES.spreadsheet })));
     assert.ok(sent.includes('Content-Type: text/csv\r\n\r\nName,Email\nAna,ana@example.com\n'));
   });
+
+  test('shareDomain grants domain reader/commenter access only on sheets the agent owns', async () => {
+    const g = google([['POST', `/drive/v3/files/${MINE.id}/permissions`, () => json({ id: 'perm-1', type: 'domain', role: 'commenter', domain: 'example.com' })]]);
+    const res = await client(g).shareDomain(MINE.id, { domain: '@example.com' });
+    assert.equal(res.permissionId, 'perm-1');
+    assert.equal(res.domain, 'example.com');
+    assert.equal(res.role, 'commenter');
+    assert.equal(g.calls.length, 2);
+    assert.equal(g.calls[1].path, `/drive/v3/files/${MINE.id}/permissions`);
+    assert.equal(g.calls[1].params.get('supportsAllDrives'), 'true');
+    assert.equal(g.calls[1].params.get('sendNotificationEmail'), 'false');
+    assert.deepEqual(g.calls[1].json(), { type: 'domain', role: 'commenter', domain: 'example.com', allowFileDiscovery: false });
+
+    const gTheirs = google();
+    await assert.rejects(client(gTheirs).shareDomain(THEIRS.id, { domain: 'example.com' }), (err) => err.kind === 'not_owner');
+    assert.deepEqual(gTheirs.calls.map((c) => c.method), ['GET']);
+
+    await assert.rejects(client(google()).shareDomain(MINE.id, { domain: 'bad_domain' }), (err) => err.kind === 'bad_request');
+    await assert.rejects(client(google()).shareDomain(MINE.id, { domain: 'example.com', role: 'writer' }), (err) => err.kind === 'bad_request');
+  });
 });

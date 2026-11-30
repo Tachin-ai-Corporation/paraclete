@@ -3,14 +3,15 @@
 // quoting a tab name, column letters, where a returned range starts, and rows labelled with their
 // cell addresses so a later write lands in the right cell.
 //
-// What it may do: read any spreadsheet the account can open, and create new ones from CSV (Drive
-// converts the upload). It writes values (append, update) only into a spreadsheet the agent's own
-// account owns; anything else is refused before a request is made (session.ownedFile). A value write
-// changes only the cells it names: formatting, formulas elsewhere and other tabs stay as they are.
+// What it may do: read any spreadsheet the account can open, create new ones from CSV (Drive
+// converts the upload), and grant domain reader or commenter access on a spreadsheet it owns. It
+// writes values (append, update) only into a spreadsheet the agent's own account owns; anything else
+// is refused before a request is made (session.ownedFile). A value write changes only the cells it
+// names: formatting, formulas elsewhere and other tabs stay as they are.
 //
-// Called by the workspace-sheets skill's commands (skills/workspace-sheets/).
+// Called by the workspace-sheets skill's commands (skills/workspace-sheets/) and support-triage.
 
-import { createWorkspaceSession } from './workspace.mjs';
+import { createWorkspaceSession, WorkspaceError } from './workspace.mjs';
 import { GOOGLE_TYPES } from './drive.mjs';
 
 const SHEET_TYPE = GOOGLE_TYPES.spreadsheet;
@@ -156,6 +157,32 @@ export function createSheetsClient(options = {}) {
      */
     async create({ title, csv = '', folderId }) {
       return session.drive.create({ name: title, parentId: folderId || undefined, mimeType: 'text/csv', bytes: Buffer.from(String(csv), 'utf8'), convertTo: 'sheet' });
+    },
+
+    /**
+     * Grants people in a Workspace domain reader or commenter access to a spreadsheet the agent owns,
+     * without sending notification mail or making the file discoverable in domain-wide search.
+     *
+     * @param {string} id
+     * @param {{domain: string, role?: 'reader'|'commenter'}} o
+     * @returns {Promise<{file: object, permissionId: string|null, domain: string, role: string}>}
+     * @throws {WorkspaceError} kind not_owner or bad_request
+     */
+    async shareDomain(id, { domain, role = 'commenter' } = {}) {
+      const cleanDomain = String(domain || '').trim().toLowerCase().replace(/^@/, '');
+      if (!cleanDomain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanDomain)) {
+        throw new WorkspaceError(`"${domain || ''}" is not a valid Workspace domain name.`, { kind: 'bad_request', api: 'drive' });
+      }
+      if (role !== 'reader' && role !== 'commenter') {
+        throw new WorkspaceError(`shareDomain allows only "reader" or "commenter" access, not "${role}".`, { kind: 'bad_request', api: 'drive' });
+      }
+      const file = await session.ownedFile(id, { type: SHEET_TYPE, action: 'share' });
+      const perm = await session.request('drive', 'POST', `/drive/v3/files/${encodeURIComponent(id)}/permissions`, {
+        query: { supportsAllDrives: 'true', sendNotificationEmail: 'false' },
+        json: { type: 'domain', role, domain: cleanDomain, allowFileDiscovery: false },
+        about: { what: `spreadsheet ${id}`, action: 'share' },
+      });
+      return { file, permissionId: perm?.id || null, domain: cleanDomain, role };
     },
   };
 }
