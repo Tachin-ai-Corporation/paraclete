@@ -10,7 +10,7 @@ import { createGmailClient, extractEmailAddress } from '../../../../agent/provid
 import { ledgerPath, loadLedger } from './support-ledger.mjs';
 
 export const USAGE = [
-  'Usage: support-inbox scan [--query "<q>"] [--intake <address>] [--our-domain <domain>] [--our-addresses "<a,b>"] [--days <n>] [--limit <n>] [--json]',
+  'Usage: support-inbox scan [--query "<q>"] [--intake <address>] [--our-domain <domain>] [--our-addresses "<a,b>"] [--days <n>] [--limit <n>] [--include-automated] [--json]',
   '       support-inbox status [--state <unanswered|replied|automated|internal|skipped|all>] [--limit <n>] [--json]',
   '       support-inbox thread <thread-or-message-id> [--intake <address>] [--our-domain <domain>] [--our-addresses "<a,b>"] [--max-chars <n>] [--json]',
 ].join('\n');
@@ -61,6 +61,30 @@ export function normalizeTopic(subject) {
 }
 
 /**
+ * Resolves the effective sender identity of a message: when an inbound ticket arrives through an
+ * internal web-form relay with a non-automated `Reply-To`, uses `Reply-To` as the sender and keeps
+ * the `From` address in `relayedBy`. Pure.
+ *
+ * @param {object} msg
+ * @returns {{email: string, name: string, relayedBy: string|null}}
+ */
+export function effectiveSender(msg) {
+  const fromEmail = extractEmailAddress(msg?.from || '');
+  const fromName = displayNameFrom(msg?.from || '');
+  const replyToEmail = extractEmailAddress(msg?.replyTo || '');
+  const replyToName = displayNameFrom(msg?.replyTo || '');
+  if (
+    replyToEmail
+    && replyToEmail !== fromEmail
+    && !AUTOMATED_LOCAL.test(replyToEmail)
+    && !/[._-]noreply@/i.test(replyToEmail)
+  ) {
+    return { email: replyToEmail, name: replyToName || fromName, relayedBy: fromEmail || null };
+  }
+  return { email: fromEmail, name: fromName, relayedBy: null };
+}
+
+/**
  * Classifies one parsed Gmail message sender as `automated`, `our_team`, or `external`. Pure.
  *
  * @param {object} msg
@@ -70,7 +94,6 @@ export function normalizeTopic(subject) {
  * @returns {'automated'|'our_team'|'external'}
  */
 export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomains = new Set() } = {}) {
-  const email = extractEmailAddress(msg?.from || '');
   const autoSubmitted = String(msg?.autoSubmitted || '').trim().toLowerCase();
   const precedence = String(msg?.precedence || '').trim().toLowerCase();
   const returnPath = String(msg?.returnPath || '').trim();
@@ -81,9 +104,12 @@ export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomain
     || Boolean(String(msg?.listId || '').trim())
     || Boolean(String(msg?.listUnsubscribe || '').trim())
     || returnPath === '<>'
-    || AUTOMATED_LOCAL.test(email)
-    || /[._-]noreply@/i.test(email)
   ) {
+    return 'automated';
+  }
+
+  const { email } = effectiveSender(msg);
+  if (AUTOMATED_LOCAL.test(email) || /[._-]noreply@/i.test(email)) {
     return 'automated';
   }
 
@@ -111,12 +137,17 @@ export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = 
   const ordered = rawMsgs
     .map((m, idx) => ({ m, idx, ms: messageTimeMs(m) }))
     .sort((a, b) => (a.ms - b.ms) || (a.idx - b.idx))
-    .map(({ m, ms }) => ({
-      ...m,
-      timeMs: ms,
-      senderEmail: extractEmailAddress(m?.from || ''),
-      senderRole: classifyMessageSender(m, { ourAddresses, ourDomains }),
-    }));
+    .map(({ m, ms }) => {
+      const eff = effectiveSender(m);
+      return {
+        ...m,
+        timeMs: ms,
+        senderEmail: eff.email,
+        senderName: eff.name,
+        relayedBy: eff.relayedBy,
+        senderRole: classifyMessageSender(m, { ourAddresses, ourDomains }),
+      };
+    });
 
   const externalMessages = ordered.filter((m) => m.senderRole === 'external');
   const teamMessages = ordered.filter((m) => m.senderRole === 'our_team');
@@ -129,8 +160,9 @@ export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = 
 
   const requesterMsg = firstExternal || firstMsg;
   const requesterEmail = requesterMsg?.senderEmail || '';
-  const requesterName = displayNameFrom(requesterMsg?.from || '');
+  const requesterName = requesterMsg?.senderName || '';
   const requesterDomain = emailDomain(requesterEmail);
+  const relayedBy = requesterMsg?.relayedBy || null;
 
   const subject = String(latestMsg?.subject || firstMsg?.subject || '').trim() || '(no subject)';
   const topic = normalizeTopic(subject);
@@ -187,6 +219,7 @@ export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = 
     requesterEmail,
     requesterName,
     requesterDomain,
+    relayedBy,
     participants,
     messageCount: ordered.length,
     externalCount: externalMessages.length,
@@ -311,6 +344,7 @@ export function parseArgs(argv) {
         limit: { type: 'string' },
         state: { type: 'string' },
         'max-chars': { type: 'string' },
+        'include-automated': { type: 'boolean' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -350,6 +384,7 @@ export function parseArgs(argv) {
       ourAddresses: splitList(values['our-addresses']).map(extractEmailAddress).filter(Boolean),
       days,
       limit,
+      includeAutomated: values['include-automated'] === true,
       json,
     };
   }
@@ -498,7 +533,7 @@ function formatThreadReport(classified, maxChars) {
     lines.push(
       '',
       `=== Message ${i + 1}/${classified.messages.length} [${roleTag}] ===`,
-      `From: ${m.from || '(none)'} | Date: ${m.date || '(none)'}`,
+      `From: ${m.from || '(none)'}${m.replyTo ? ` | Reply-To: ${m.replyTo}` : ''} | Date: ${m.date || '(none)'}`,
       `Id: ${m.id}${m.labelIds?.length ? ` | Labels: ${m.labelIds.join(', ')}` : ''}`,
       '',
       trimmed,
@@ -596,7 +631,14 @@ export async function main(argv, deps = {}) {
     saveSnapshot(snapFile, snapshot);
 
     if (args.json) {
-      stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
+      const visibleThreads = args.includeAutomated
+        ? snapshot.threads
+        : snapshot.threads.filter((t) => t.state !== 'automated');
+      const omittedAutomated = snapshot.threads.length - visibleThreads.length;
+      const output = args.includeAutomated
+        ? snapshot
+        : { ...snapshot, omittedAutomated, threads: visibleThreads };
+      stdout.write(`${JSON.stringify(output, null, 2)}\n`);
       return 0;
     }
     stdout.write(`${formatScanReport(snapshot)}\n`);
