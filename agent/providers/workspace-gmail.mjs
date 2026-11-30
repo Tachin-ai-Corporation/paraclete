@@ -13,6 +13,7 @@ import { createWorkspaceSession, mapLimit } from './workspace.mjs';
 
 const BASE = '/gmail/v1/users/me';
 const MAX_RESULTS = 100;
+const MAX_THREADS = 200;
 const SUMMARY_HEADERS = Object.freeze(['From', 'To', 'Cc', 'Subject', 'Date']);
 
 const NAMED_ENTITIES = Object.freeze({
@@ -82,8 +83,9 @@ function decodeBody(data, contentType) {
  *
  * @param {object} raw the message resource
  * @returns {{id: string, threadId: string, labelIds: string[], snippet: string, from: string, to: string,
- *   cc: string, replyTo: string, subject: string, date: string, messageIdHeader: string,
- *   references: string, autoSubmitted: string, precedence: string, text: string, html: boolean,
+ *   cc: string, replyTo: string, subject: string, date: string, internalDate: number|null,
+ *   messageIdHeader: string, references: string, autoSubmitted: string, precedence: string,
+ *   listId: string, listUnsubscribe: string, returnPath: string, text: string, html: boolean,
  *   attachments: Array<{index: number, partId: string, filename: string, mimeType: string, size: number,
  *   attachmentId: string|null, data: string|null, inline: boolean}>}}
  */
@@ -129,10 +131,14 @@ export function parseMessage(raw) {
     replyTo: header(headers, 'Reply-To'),
     subject: header(headers, 'Subject'),
     date: header(headers, 'Date'),
+    internalDate: raw?.internalDate ? Number(raw.internalDate) : null,
     messageIdHeader: header(headers, 'Message-ID'),
     references: header(headers, 'References'),
     autoSubmitted: header(headers, 'Auto-Submitted'),
     precedence: header(headers, 'Precedence'),
+    listId: header(headers, 'List-Id'),
+    listUnsubscribe: header(headers, 'List-Unsubscribe'),
+    returnPath: header(headers, 'Return-Path'),
     text: plain.length ? plain.join('\n').replace(/\r\n/g, '\n').trim() : htmlToText(html.join('\n')),
     html: !plain.length && html.length > 0,
     attachments,
@@ -274,6 +280,14 @@ export function createGmailClient(options = {}) {
     });
   }
 
+  async function fetchThread(id) {
+    const thread = await session.request('gmail', 'GET', `${BASE}/threads/${encodeURIComponent(id)}`, {
+      query: { format: 'full' },
+      about: { what: `thread ${id}`, notFound: missing(`thread ${id}`) },
+    });
+    return { id: thread.id ?? id, messages: (thread.messages || []).map(parseMessage) };
+  }
+
   return {
     account,
 
@@ -314,11 +328,37 @@ export function createGmailClient(options = {}) {
 
     /** A whole thread: `{ id, messages }`, oldest first, each parsed. */
     async getThread(id) {
-      const thread = await session.request('gmail', 'GET', `${BASE}/threads/${encodeURIComponent(id)}`, {
-        query: { format: 'full' },
-        about: { what: `thread ${id}`, notFound: missing(`thread ${id}`) },
-      });
-      return { id: thread.id ?? id, messages: (thread.messages || []).map(parseMessage) };
+      return fetchThread(id);
+    },
+
+    /**
+     * Threads matching a Gmail query, fetched in full concurrently (`gmail.readonly` scope).
+     *
+     * @param {object} [o]
+     * @param {string} [o.query]  Gmail thread search syntax (optional)
+     * @param {number} [o.limit]  maximum threads to fetch (default 50, at most 200)
+     * @returns {Promise<{threads: Array<{id: string, messages: object[]}>, capped: boolean, estimate: number}>}
+     */
+    async listThreads({ query = '', limit = 50 } = {}) {
+      const cap = Math.min(Math.max(Number.isInteger(limit) ? limit : 50, 1), MAX_THREADS);
+      const found = [];
+      let pageToken;
+      let estimate = 0;
+      do {
+        const qParams = { maxResults: Math.min(MAX_RESULTS, cap - found.length) };
+        if (String(query || '').trim()) qParams.q = String(query).trim();
+        if (pageToken) qParams.pageToken = pageToken;
+        const page = await session.request('gmail', 'GET', `${BASE}/threads`, {
+          query: qParams,
+          about: { what: 'mailbox threads' },
+        });
+        found.push(...(page.threads || []));
+        estimate = Number(page.resultSizeEstimate ?? estimate) || 0;
+        pageToken = page.nextPageToken;
+      } while (pageToken && found.length < cap);
+      const picked = found.slice(0, cap);
+      const threads = await mapLimit(picked, 8, (t) => fetchThread(t.id));
+      return { threads, capped: Boolean(pageToken), estimate: Math.max(estimate, picked.length) };
     },
 
     /**

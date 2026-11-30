@@ -1,7 +1,8 @@
 # Working Memory
 
-## Support Configuration (set in the support project and here before enabling r-support-triage)
+## Support Configuration (set in the `support` project and here before enabling r-support-triage)
 
+- Read-only inbox audit: use `support-inbox scan` + `support-inbox thread` (`p-support-inbox-audit`) before enabling live sends
 - Support intake group address: (not set)
 - Outbound From address: (not set)
 - Review Google Chat space: (not set)
