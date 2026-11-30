@@ -16,11 +16,20 @@ import { validate } from '../../../../agent/work/validate-schema.mjs';
 
 export const USAGE = [
   'Usage: support-preflight --intake <address> --from <address> --space <spaces/id> --policy-doc <id-or-url>',
-  '                         [--soc2-sheet <id-or-url> | --init-soc2-sheet "<title>"] [--soc2-tab "<tab>"] [--ping-chat] [--json]',
+  '                         [--soc2-sheet <id-or-url> | --init-soc2-sheet "<title>"] [--soc2-tab "<tab>"]',
+  '                         [--share-domain <domain> | --no-share-domain] [--share-role <reader|commenter>] [--ping-chat] [--json]',
 ].join('\n');
 
 const BARE_ID = /^[A-Za-z0-9_-]{10,}$/;
+const DOMAIN_NAME = /^[a-z0-9.-]+\.[a-z]{2,}$/;
+const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 const SOC2_HEADERS_CSV = 'Timestamp,Message ID,Sender,Subject,Summary,Status,Response,Sent At\n';
+
+function accountDomain(email) {
+  const s = String(email || '').trim().toLowerCase();
+  const idx = s.lastIndexOf('@');
+  return idx >= 0 ? s.slice(idx + 1) : '';
+}
 
 /** Extracts a Google Drive / Docs / Sheets document id from a URL or bare id. */
 export function resolveGoogleFileId(value) {
@@ -51,6 +60,9 @@ export function parseArgs(argv) {
         'soc2-sheet': { type: 'string' },
         'init-soc2-sheet': { type: 'string' },
         'soc2-tab': { type: 'string' },
+        'share-domain': { type: 'string' },
+        'no-share-domain': { type: 'boolean' },
+        'share-role': { type: 'string' },
         'ping-chat': { type: 'boolean' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -84,6 +96,19 @@ export function parseArgs(argv) {
   if (!soc2Sheet && !initSoc2Title) {
     return { error: 'provide --soc2-sheet <id-or-url> or --init-soc2-sheet "<title>"' };
   }
+  if (values['share-domain'] !== undefined && values['no-share-domain']) {
+    return { error: 'use either --share-domain or --no-share-domain, not both' };
+  }
+  const shareDomain = values['share-domain'] !== undefined
+    ? String(values['share-domain']).trim().toLowerCase().replace(/^@/, '')
+    : null;
+  if (values['share-domain'] !== undefined && (!shareDomain || !DOMAIN_NAME.test(shareDomain))) {
+    return { error: '--share-domain must be a valid Workspace domain name' };
+  }
+  const shareRole = values['share-role'] !== undefined ? String(values['share-role']).trim().toLowerCase() : 'commenter';
+  if (shareRole !== 'reader' && shareRole !== 'commenter') {
+    return { error: '--share-role must be reader or commenter' };
+  }
   return {
     intake,
     from,
@@ -92,6 +117,9 @@ export function parseArgs(argv) {
     soc2Sheet,
     initSoc2Title,
     soc2Tab: values['soc2-tab'] ? String(values['soc2-tab']).trim() : null,
+    shareDomain,
+    noShareDomain: values['no-share-domain'] === true,
+    shareRole,
     pingChat: values['ping-chat'] === true,
     json: values.json === true,
   };
@@ -181,12 +209,23 @@ export async function main(argv, deps = {}) {
     try {
       if (args.initSoc2Title) {
         createdSheet = await sheets.create({ title: args.initSoc2Title, csv: SOC2_HEADERS_CSV });
+        const ownDomain = accountDomain(sheets.account);
+        const targetShareDomain = args.noShareDomain
+          ? null
+          : (args.shareDomain || (!CONSUMER_DOMAINS.has(ownDomain) && DOMAIN_NAME.test(ownDomain) ? ownDomain : null));
+        let sharedWithDomain = null;
+        if (targetShareDomain && typeof sheets.shareDomain === 'function') {
+          const shared = await sheets.shareDomain(createdSheet.id, { domain: targetShareDomain, role: args.shareRole });
+          sharedWithDomain = { domain: shared.domain, role: shared.role };
+          createdSheet = { ...createdSheet, sharedWithDomain };
+        }
         checks.push({
           check: 'soc2_sheet',
           ok: true,
           spreadsheetId: createdSheet.id,
           webViewLink: createdSheet.webViewLink || null,
-          detail: `Created agent-owned SOC 2 Sheet "${createdSheet.name}" (${createdSheet.id}). Save this id in the support project and working memory.`,
+          ...(sharedWithDomain ? { sharedWithDomain } : {}),
+          detail: `Created agent-owned SOC 2 Sheet "${createdSheet.name}" (${createdSheet.id})${sharedWithDomain ? ` (shared with @${sharedWithDomain.domain} as ${sharedWithDomain.role})` : ''}. Save this id in the support project and working memory.`,
         });
       } else {
         const file = await sheets.file(args.soc2Sheet);
@@ -200,12 +239,19 @@ export async function main(argv, deps = {}) {
           const info = await sheets.info(args.soc2Sheet);
           const tab = args.soc2Tab || info?.sheets?.[0]?.properties?.title || 'Sheet1';
           const vals = await sheets.values(args.soc2Sheet, tabRange(tab, '1:5'));
+          let sharedWithDomain = null;
+          if (args.shareDomain && !args.noShareDomain && typeof sheets.shareDomain === 'function') {
+            const shared = await sheets.shareDomain(args.soc2Sheet, { domain: args.shareDomain, role: args.shareRole });
+            sharedWithDomain = { domain: shared.domain, role: shared.role };
+          }
           checks.push({
             check: 'soc2_sheet',
             ok: true,
             spreadsheetId: args.soc2Sheet,
+            webViewLink: file?.webViewLink || null,
             tab,
-            detail: `Agent owns SOC 2 Sheet "${info?.properties?.title || args.soc2Sheet}" (tab "${tab}", ${vals?.values?.length || 0} header/sample row(s)).`,
+            ...(sharedWithDomain ? { sharedWithDomain } : {}),
+            detail: `Agent owns SOC 2 Sheet "${info?.properties?.title || args.soc2Sheet}" (tab "${tab}", ${vals?.values?.length || 0} header/sample row(s))${sharedWithDomain ? ` (shared with @${sharedWithDomain.domain} as ${sharedWithDomain.role})` : ''}.`,
           });
         }
       }

@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fakeDb } from '../../../../agent/services/ears/fake-db.mjs';
+import { WORK_SCHEMA } from '../../../../../agent/work/work-schema.mjs';
+import { validate } from '../../../../../agent/work/validate-schema.mjs';
 import { createGmailClient } from '../../../../../agent/providers/workspace-gmail.mjs';
 import { fakeGoogle, fakeTokens, INSTANCE, json, googleError } from '../../../../agent/providers/workspace-fakes.mjs';
 import * as supportInbox from '../../../../../roles/support-specialist/skills/support-triage/support-inbox.mjs';
@@ -288,5 +291,56 @@ describe('support-inbox', () => {
     assert.match(threadRes.out, /=== Message 1\/3 \[EXTERNAL\] ===/);
     assert.match(threadRes.out, /=== Message 2\/3 \[OUR TEAM\] ===/);
     assert.match(threadRes.out, /=== Message 3\/3 \[EXTERNAL\] ===/);
+  });
+
+  test('--our-domain keeps primary agent domain and post queues a valid Chat briefing envelope', async () => {
+    const dir = scratch();
+    const snapshotFile = join(dir, 'inbox-snapshot.json');
+    const ledgerFile = join(dir, 'ledger.json');
+    const threadsData = {
+      't-primary-team': [
+        makeRawMsg({ id: 'm-p1', threadId: 't-primary-team', from: 'Primary Staff <sam@example.com>', subject: 'Internal ping', hoursAgo: 3 }),
+      ],
+      't-secondary-team': [
+        makeRawMsg({ id: 'm-s1', threadId: 't-secondary-team', from: 'Sister Co <alex@example.net>', subject: 'Secondary domain note', hoursAgo: 2 }),
+      ],
+      't-customer': [
+        makeRawMsg({ id: 'm-ext1', threadId: 't-customer', from: 'Customer <pat@example.org>', subject: 'Need help', hoursAgo: 1 }),
+      ],
+    };
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/threads', () => json({ threads: Object.keys(threadsData).map((id) => ({ id })), resultSizeEstimate: 3 })],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/, (call, m) => json({ id: m[1], messages: threadsData[m[1]] })],
+    ]);
+    const gmail = createGmailClient({ instance: INSTANCE, fetch: google.fetch, getDwdToken: fakeTokens() });
+
+    const scanRes = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--our-domain', 'example.net', '--json'],
+      { stdout, stderr, gmail, snapshotFile, ledgerFile, now: () => NOW },
+    ));
+    assert.equal(scanRes.code, 0, scanRes.err);
+    const snap = JSON.parse(scanRes.out);
+    assert.equal(snap.ourDomains.includes('example.com'), true);
+    assert.equal(snap.ourDomains.includes('example.net'), true);
+    assert.equal(snap.counts.internal, 2);
+    assert.equal(snap.counts.unanswered, 1);
+
+    const db = fakeDb();
+    const postRes = await capture((stdout, stderr) => supportInbox.main(
+      ['post', '--space', 'AAA', '--thread', 'spaces/AAA/threads/t1', '--title', 'Backlog briefing', '--stdin', '--json'],
+      { stdout, stderr, db, workCollection: 'work', stdinText: 'Setup complete; 1 open ticket.', now: () => NOW },
+    ));
+    assert.equal(postRes.code, 0, postRes.err);
+    const postOut = JSON.parse(postRes.out);
+    assert.equal(postOut.workId, `w-inbox-post-${NOW}`);
+    assert.equal(postOut.space, 'spaces/AAA');
+    assert.equal(postOut.thread, 'spaces/AAA/threads/t1');
+
+    const env = db.get(`work/w-inbox-post-${NOW}`);
+    assert.equal(validate(WORK_SCHEMA, env).valid, true);
+    assert.equal(env.delivery_status, 'pending');
+    assert.deepEqual(env.delivery_address, { channel: 'gchat', space: 'spaces/AAA', thread: 'spaces/AAA/threads/t1' });
+    assert.equal(env.source_meta.notification_type, 'inbox_update');
+    assert.equal(env.output, 'Setup complete; 1 open ticket.');
   });
 });
