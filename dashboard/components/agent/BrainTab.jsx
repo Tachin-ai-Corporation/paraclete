@@ -7,16 +7,27 @@ import { ModelsPanel } from './ModelsPanel.jsx';
 import { VmView } from './VmView.jsx';
 import styles from './Agent.module.css';
 
-export function BrainTab({ brainConfig, status, isAdmin }) {
+export function BrainTab({ brainConfig, vertexModels, status, isAdmin }) {
   return (
     <div className="stack">
       <EffortPanel isAdmin={isAdmin} status={status} />
       <section>
         <div className={styles.sectionHead}>
           <h2>Models</h2>
-          <p className="muted">The models each part of the brain runs on, as the contracts set them and as the running gateway reports them.</p>
+          <p className="muted">
+            The models each part of the brain runs on. Admins can switch tiers and utility services using live Vertex AI model availability.
+          </p>
         </div>
-        <VmView command={brainConfig}>{(result) => <ModelsPanel config={result} />}</VmView>
+        <VmView command={brainConfig}>
+          {(result) => (
+            <ModelsPanel
+              config={result}
+              isAdmin={isAdmin}
+              vertexModels={vertexModels}
+              onSaved={() => { brainConfig.run(); status.run(); }}
+            />
+          )}
+        </VmView>
       </section>
     </div>
   );

@@ -15,7 +15,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createServiceRuntime } from '../service-runtime.mjs';
+import { createServiceRuntime, effectiveServiceModels, readAdminSettings } from '../service-runtime.mjs';
 import { initChannel, listSpaces, findDirectMessage } from '../../providers/channel.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
@@ -99,10 +99,11 @@ export function createEars(runtime, deps = {}) {
       log('WARN', 'preprocess is on but its prompt is missing; Chat messages pass through unrepaired', { error: err.message });
     }
   }
+  const serviceModels = effectiveServiceModels(contracts, deps.adminSettings).models;
   const vertexText = deps.vertexText || createVertexText({
     projectId: instance.project,
     location: contracts.utility.location,
-    model: cfg.preprocess?.model,
+    model: serviceModels.ears_preprocess,
     timeoutMs: contracts.utility.timeout_ms,
     logger: (level, message) => log(level, message),
     getAccessToken: runtime.getAccessToken,
@@ -327,7 +328,8 @@ export function createEars(runtime, deps = {}) {
 
 async function main() {
   const runtime = createServiceRuntime({ service: 'ears' });
-  const ears = createEars(runtime);
+  const adminSettings = await readAdminSettings(runtime.db, { strict: true });
+  const ears = createEars(runtime, { adminSettings });
   const shutdown = (signal) => {
     runtime.log('INFO', `ears stopping on ${signal}`);
     ears.stop().then(() => process.exit(0));

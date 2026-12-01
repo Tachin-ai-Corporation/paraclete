@@ -9,7 +9,7 @@ import { loadContracts } from '../../../../config/contracts.mjs';
 import { resolveSettings } from '../../../../agent/gateway/turn-loop.mjs';
 import { checkMemoryCommand } from '../../../../agent/gateway/tools.mjs';
 import {
-  isClaudeEnabled, claudeModel, organModels, gatewaySettings, toolLimits, sessionLimits, memoryPolicy, MEMORY_COMMANDS,
+  isClaudeEnabled, claudeModel, organModels, effectiveTiers, gatewaySettings, toolLimits, sessionLimits, memoryPolicy, MEMORY_COMMANDS,
 } from '../../../../agent/services/gateway/settings.mjs';
 
 const contracts = loadContracts();
@@ -126,4 +126,28 @@ test('the memory boundary: its own two files, the memory commands, and read-only
   for (const refused of ['process-ops write p', 'project-manage add-context p', 'project-manage team-list', 'project-manage get-artifacts-root', 'responsibility-manage list', 'git-store push']) {
     assert.equal(check(refused).ok, false, refused);
   }
+});
+
+test('effectiveTiers layers valid admin brain_models overrides and rejects non-Gemini fallbacks', () => {
+  const m = contracts.vertex.models;
+  const eff = effectiveTiers(m, {
+    brain_models: {
+      cortex: 'vertex-google/gemini-4-neon',
+      strong: 'vertex-anthropic/claude-opus-4-6',
+      fallback: 'vertex-anthropic/claude-opus-4-6',
+      claude_fallback: 'not a model',
+    },
+  });
+  assert.equal(eff.tiers.cortex, 'vertex-google/gemini-4-neon');
+  assert.equal(eff.tiers.strong, 'vertex-anthropic/claude-opus-4-6');
+  assert.equal(eff.tiers.fallback, m.fallback);
+  assert.equal(eff.tiers.claude_fallback, m.claude_fallback);
+  assert.deepEqual(eff.overrides, {
+    cortex: 'vertex-google/gemini-4-neon',
+    strong: 'vertex-anthropic/claude-opus-4-6',
+  });
+  assert.deepEqual(eff.ignored, {
+    fallback: 'vertex-anthropic/claude-opus-4-6',
+    claude_fallback: 'not a model',
+  });
 });

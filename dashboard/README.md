@@ -55,7 +55,7 @@ admin cannot be removed or made a member.
 dashboard's own service account through IAM Credentials `signJwt`
 (`agent/auth/command-signature.mjs`). The VM's control service runs only commands with a valid
 signature from that account. Read-only commands (`status`, `skills`, `config`, `workspace`,
-`brain_config`, `responsibilities`) are open to every user; the rest are admin-only. In the browser,
+`brain_config`, `vertex_models`, `responsibilities`) are open to every user; the rest are admin-only. In the browser,
 `useCommand(type)` sends one and polls until it finishes. The command set and every result shape:
 [agent/services/control/README.md](../agent/services/control/README.md).
 
@@ -79,7 +79,7 @@ The build's root is the repo for this reason (`next.config.mjs`).
 | `approvals` | reads; resolves | Patches only the fields `approvalResolution()` returns, only if the gate is unchanged since it was read (an `updateTime` precondition), so two people deciding at once cannot both win |
 | `commands` | writes signed commands | Never edits a command after writing it |
 | `responsibility_triggers` | reads | Follows a "run now" until the brain fires, skips or fails it |
-| `config/settings` | writes `effort`, `effort_updated_at`, `effort_updated_by` and `drive_output_folder`, `drive_output_folder_updated_at`, `drive_output_folder_updated_by` (each setting field-masked to its own three); reads `claude_enabled` | `claude_enabled` and `claude_model` are changed only through the `set_model` command (Settings, Models; see below). `drive_output_folder` is a Drive folder id or null |
+| `config/settings` | writes `effort`, `effort_updated_at`, `effort_updated_by` and `drive_output_folder`, `drive_output_folder_updated_at`, `drive_output_folder_updated_by` (each setting field-masked to its own three); reads `claude_enabled` | `claude_enabled` and `claude_model` are changed through `set_model` (Settings, Models), and per-tier / service overrides `brain_models` through `set_brain_models` (Agent, Brain) after probing Vertex AI. `drive_output_folder` is a Drive folder id or null |
 | `agent/instance` | reads | Written by the VM's bootstrap |
 | `config/workspace_account` | reads | Written only by the control service: the recorded Workspace account and the last check (see [Workspace](#workspace-the-agents-own-google-account)) |
 | `config/release_check` | owns | GitHub's release list, `{ repo, checked_at, releases, withdrawn, error }`, replaced only if unchanged since it was read (see [Updates](#updates)) |

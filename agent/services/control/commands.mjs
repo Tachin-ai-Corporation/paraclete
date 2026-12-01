@@ -16,8 +16,9 @@ import { SERVICES, serviceUnit } from './systemd.mjs';
 import { detached, thenRun } from './command-queue.mjs';
 import { probeGateway, waitForGateway } from './gateway-probe.mjs';
 import { readStatus, readSkills, readConfig, readWorkspace, readRelease } from './introspection.mjs';
-import { readSettingsView, readBrainConfig, setClaude } from './models.mjs';
+import { readSettingsView, readBrainConfig, setClaude, setBrainModels } from './models.mjs';
 import { checkClaude } from './claude-check.mjs';
+import { listVertexModels } from './vertex-models.mjs';
 import { listResponsibilities, setResponsibilityEnabled, runResponsibility } from './responsibilities.mjs';
 import { startUpgrade, upgradeOutcome } from './upgrade.mjs';
 import { checkDrive } from './drive-check.mjs';
@@ -29,7 +30,7 @@ import { setWorkspaceAccount, writeLastCheck, INSTANCE_FILE } from './workspace-
 /** Every command type, in the order README.md documents them. */
 export const COMMAND_TYPES = Object.freeze([
   'status', 'skills', 'config', 'workspace', 'brain_config', 'responsibilities',
-  'set_responsibility_enabled', 'run_responsibility', 'claude_check', 'set_model', 'restart_service', 'upgrade', 'drive_check',
+  'set_responsibility_enabled', 'run_responsibility', 'claude_check', 'set_model', 'vertex_models', 'set_brain_models', 'restart_service', 'upgrade', 'drive_check',
   'workspace_check', 'set_workspace_account', 'workspace_send_as', 'workspace_mail_access',
 ]);
 
@@ -144,6 +145,31 @@ export function createHandlers({
         enabled: params.claude_enabled,
         ...(Object.hasOwn(params, 'claude_model') ? { model: params.claude_model } : {}),
         actor: ctx.requestedBy, db, contracts, systemd, gateway: gateway(), nowIso,
+      }),
+    },
+    vertex_models: {
+      run: (params) => listVertexModels({
+        project: instance.project,
+        googleLocation: contracts.vertex.location,
+        anthropicLocation: contracts.vertex.anthropic_location,
+        ...(params?.lookup !== undefined ? { lookup: params.lookup } : {}),
+        fetch,
+        getAccessToken: runtime.getAccessToken,
+        now,
+      }),
+    },
+    set_brain_models: {
+      run: (params, ctx) => setBrainModels({
+        models: params?.models,
+        actor: ctx.requestedBy,
+        project: instance.project,
+        db,
+        contracts,
+        systemd,
+        gateway: gateway(),
+        fetch,
+        getAccessToken: runtime.getAccessToken,
+        nowIso,
       }),
     },
     restart_service: {

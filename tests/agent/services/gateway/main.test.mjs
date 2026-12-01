@@ -169,6 +169,26 @@ test('an unreadable settings document stops startup instead of guessing the mode
   assert.equal(clients.calls.length, 0);
 });
 
+test('brain_models overrides tier selection and opens Anthropic client when an organ uses Claude', async () => {
+  const { runtime, lines } = fakeRuntime({
+    settings: {
+      claude_enabled: false,
+      brain_models: {
+        cortex: 'vertex-google/gemini-4-neon',
+        strong: 'vertex-anthropic/claude-opus-4-6',
+        fallback: 'vertex-anthropic/claude-opus-4-6', // ignored: fallback must be Gemini
+      },
+    },
+  });
+  const clients = fakeClients();
+  const gateway = await buildGateway(runtime, { createClients: clients.create });
+  assert.equal(gateway.models.cortex, 'vertex-google/gemini-4-neon');
+  assert.equal(gateway.models.strong, 'vertex-anthropic/claude-opus-4-6');
+  assert.equal(gateway.models.fallback, contracts.vertex.models.fallback);
+  assert.equal(clients.calls[0].anthropicLocation, contracts.vertex.anthropic_location);
+  assert.ok(lines.some((l) => l.level === 'WARN' && l.brain_models_ignored?.fallback === 'vertex-anthropic/claude-opus-4-6'));
+});
+
 test('the skill catalog shows the Workspace skills only when the instance record names a Workspace account', async () => {
   const { runtime } = fakeRuntime();
   mkdirSync(join(runtime.paths.skills, 'workspace-calendar'), { recursive: true });

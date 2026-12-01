@@ -12,7 +12,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createServiceRuntime } from '../service-runtime.mjs';
+import { createServiceRuntime, effectiveServiceModels, readAdminSettings } from '../service-runtime.mjs';
 import { initChannel } from '../../providers/channel.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
@@ -85,10 +85,11 @@ export function createMouth(runtime, deps = {}) {
   const voicePrompt = deps.voicePrompt ?? readPrompt(VOICE_PROMPT, 'voice-prompt.md');
   const statusPrompts = parseStatusPrompts(deps.statusPrompts ?? readPrompt(STATUS_PROMPTS, 'status-prompts.md'));
 
+  const serviceModels = effectiveServiceModels(contracts, deps.adminSettings).models;
   const vertexText = deps.vertexText || createVertexText({
     projectId: instance.project,
     location: contracts.utility.location,
-    model: cfg.model,
+    model: serviceModels.mouth,
     timeoutMs: contracts.utility.timeout_ms,
     logger: (level, message) => log(level, message),
     getAccessToken: runtime.getAccessToken,
@@ -240,7 +241,8 @@ export function createMouth(runtime, deps = {}) {
 
 async function main() {
   const runtime = createServiceRuntime({ service: 'mouth' });
-  const mouth = createMouth(runtime);
+  const adminSettings = await readAdminSettings(runtime.db, { strict: true });
+  const mouth = createMouth(runtime, { adminSettings });
   const shutdown = (signal) => {
     runtime.log('INFO', `mouth stopping on ${signal}`);
     mouth.stop().then(() => process.exit(0));

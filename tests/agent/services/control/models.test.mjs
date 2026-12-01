@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadContracts } from '../../../../config/contracts.mjs';
 import { StoreUnavailable } from '../../../../agent/storage/firestore.mjs';
-import { readSettingsView, setClaude, readBrainConfig } from '../../../../agent/services/control/models.mjs';
+import { readSettingsView, setClaude, setBrainModels, readBrainConfig } from '../../../../agent/services/control/models.mjs';
 import { fakeDb, fakeSystemd, fakeGatewayFetch, GATEWAY_TOKEN } from './fakes.mjs';
 
 const contracts = loadContracts();
@@ -28,6 +28,8 @@ test('the settings view: no document means Claude off and the default effort; re
   assert.deepEqual(await readSettingsView({ db: fakeDb(), contracts }), {
     claude_enabled: false, claude_model: m.claude, claude_model_ignored: null,
     effort: contracts.effort.default, claude_updated_at: null, claude_updated_by: null,
+    brain_models: {}, brain_models_ignored: null,
+    brain_models_updated_at: null, brain_models_updated_by: null,
   });
   const db = fakeDb({ 'config/settings': { claude_enabled: true, effort: 'high' } });
   const settings = await readSettingsView({ db, contracts });
@@ -180,4 +182,103 @@ test('the model view still answers when the gateway is down', async () => {
   const view = await readBrainConfig({ db: fakeDb(), contracts, gateway: gatewayFor(fakeGatewayFetch({ down: true }).fetch) });
   assert.equal(view.running.reachable, false);
   assert.equal(view.settings.claude_enabled, false);
+  assert.deepEqual(view.default_tiers, { ...m });
+  assert.deepEqual(view.default_service_models, {
+    utility: contracts.utility.model,
+    ears_preprocess: contracts.ears.preprocess.model,
+    mouth: contracts.mouth.model,
+  });
+});
+
+test('setBrainModels probes Vertex AI, saves only brain_models fields, and restarts affected services', async () => {
+  const db = fakeDb({ 'config/settings': { effort: 'high' } });
+  const systemd = fakeSystemd();
+  const probed = [];
+  const fetch = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith('http://127.0.0.1:18789')) {
+      return fakeGatewayFetch({
+        models: { cortex: 'vertex-google/gemini-4-neon', strong: m.strong, fast: m.fast, fallback: m.fallback },
+      }).fetch(url, init);
+    }
+    probed.push(u);
+    return { ok: true, status: 200, text: async () => '{"candidates":[{"content":{"parts":[{"text":"ready"}]}}]}' };
+  };
+  const result = await setBrainModels({
+    models: {
+      cortex: 'vertex-google/gemini-4-neon',
+      claude_fallback: 'vertex-google/gemini-4-neon',
+      utility: 'vertex-google/gemini-4-neon',
+    },
+    actor: 'admin@example.com',
+    project: 'your-gcp-project',
+    db,
+    contracts,
+    systemd,
+    gateway: gatewayFor(fetch),
+    fetch,
+    getAccessToken: async () => 'vm-token',
+    nowIso,
+  });
+  assert.equal(probed.length, 1, 'identical target models across slots are probed once');
+  assert.match(probed[0], /\/models\/gemini-4-neon:generateContent$/);
+  assert.deepEqual(result.brain_models, {
+    cortex: 'vertex-google/gemini-4-neon',
+    claude_fallback: 'vertex-google/gemini-4-neon',
+    utility: 'gemini-4-neon',
+  });
+  assert.deepEqual(result.restarted, ['gateway', 'brain']);
+  assert.equal(db.get('config/settings').effort, 'high');
+  assert.deepEqual(systemd.calls.filter((c) => c[0] === 'restart').map((c) => c[1]), ['gateway', 'brain']);
+
+  // Resetting cortex back to contract default clears its key.
+  const revertedFetch = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith('http://127.0.0.1:18789')) {
+      return fakeGatewayFetch({ models: GEMINI }).fetch(url, init);
+    }
+    return { ok: true, status: 200, text: async () => '{"candidates":[{"content":{"parts":[{"text":"ready"}]}}]}' };
+  };
+  const reverted = await setBrainModels({
+    models: { cortex: m.cortex },
+    actor: 'admin@example.com',
+    project: 'your-gcp-project',
+    db,
+    contracts,
+    systemd: fakeSystemd(),
+    gateway: gatewayFor(revertedFetch),
+    fetch: revertedFetch,
+    getAccessToken: async () => 'vm-token',
+    nowIso,
+  });
+  assert.equal('cortex' in reverted.brain_models, false);
+  assert.equal(reverted.tiers.cortex, m.cortex);
+});
+
+test('setBrainModels refuses invalid slots, Anthropic fallbacks, and failed Vertex probes before writing or restarting', async () => {
+  const db = fakeDb();
+  const systemd = fakeSystemd();
+  await assert.rejects(
+    setBrainModels({ models: { fallback: 'vertex-anthropic/claude-opus-4-6' }, project: 'p', db, contracts, systemd, gateway: gatewayFor(fakeGatewayFetch().fetch), fetch: async () => ({}), getAccessToken: async () => 't' }),
+    /params\.models\.fallback must be 'vertex-google\/<id>'/,
+  );
+  await assert.rejects(
+    setBrainModels({ models: { utility: 'vertex-anthropic/claude-opus-4-6' }, project: 'p', db, contracts, systemd, gateway: gatewayFor(fakeGatewayFetch().fetch), fetch: async () => ({}), getAccessToken: async () => 't' }),
+    /params\.models\.utility must be a Gemini model id/,
+  );
+  await assert.rejects(
+    setBrainModels({
+      models: { cortex: 'vertex-google/gemini-not-enabled' },
+      project: 'your-gcp-project',
+      db,
+      contracts,
+      systemd,
+      gateway: gatewayFor(fakeGatewayFetch().fetch),
+      fetch: async () => ({ ok: false, status: 404, text: async () => '{"error":{"message":"Not found"}}' }),
+      getAccessToken: async () => 'vm-token',
+    }),
+    /Vertex AI refused vertex-google\/gemini-not-enabled/,
+  );
+  assert.equal(db.calls.some((c) => c.op === 'patch'), false);
+  assert.equal(systemd.calls.length, 0);
 });

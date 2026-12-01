@@ -8,6 +8,47 @@
 
 import { basename } from 'node:path';
 
+/** The organ model tiers a dashboard admin can override in `config/settings.brain_models`. */
+export const BRAIN_TIER_SLOTS = Object.freeze(['cortex', 'strong', 'fast', 'fallback', 'claude_fallback']);
+
+const ANY_VERTEX_MODEL = /^vertex-(google|anthropic)\/[a-z0-9][a-z0-9.@_-]*$/;
+const GEMINI_ONLY_TIERS = new Set(['fallback', 'claude_fallback']);
+const GEMINI_VERTEX_MODEL = /^vertex-google\/[a-z0-9][a-z0-9.@_-]*$/;
+
+/**
+ * Resolves the effective organ model tiers by layering valid admin overrides from
+ * `settings.brain_models` over `contractsModels`. Fallback tiers only accept Gemini models.
+ * Invalid non-null overrides are ignored (kept at contract default) and reported in `ignored`.
+ *
+ * @param {object}      contractsModels  the contracts' `vertex.models`
+ * @param {object|null} settings         the admin settings ({} when there are none)
+ * @returns {{tiers: object, overrides: Record<string, string>, ignored: Record<string, unknown>|null}}
+ */
+export function effectiveTiers(contractsModels, settings) {
+  const tiers = { ...contractsModels };
+  const overrides = {};
+  let ignored = null;
+  const rawMap = settings?.brain_models;
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+    return { tiers, overrides, ignored };
+  }
+  for (const slot of BRAIN_TIER_SLOTS) {
+    if (!Object.hasOwn(rawMap, slot)) continue;
+    const raw = rawMap[slot];
+    if (raw === undefined || raw === null) continue;
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    const pattern = GEMINI_ONLY_TIERS.has(slot) ? GEMINI_VERTEX_MODEL : ANY_VERTEX_MODEL;
+    if (trimmed && pattern.test(trimmed)) {
+      tiers[slot] = trimmed;
+      overrides[slot] = trimmed;
+    } else {
+      ignored = ignored || {};
+      ignored[slot] = raw;
+    }
+  }
+  return { tiers, overrides, ignored };
+}
+
 /**
  * The commands the memory organ may run when it consolidates: working memory, Core Memory and the
  * Deep Truths, nothing else. Installed as /opt/paraclete/bin/<name>.
