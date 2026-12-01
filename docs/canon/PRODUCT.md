@@ -70,8 +70,11 @@ Test. The [fallback model](../GLOSSARY.md) is always Gemini.
 - **Kept by.** Only a stored `true` turns Claude on (`agent/services/gateway/settings.mjs`).
   `agent/services/control/models.mjs` stores a Claude model only when the contracts list it, and the
   Models tab offers the switch only for a model that answered a test in the last hour
-  (`dashboard/components/settings/models-settings.js`). `config/contracts.mjs` refuses contracts whose
-  fallback models are not Gemini.
+  (`dashboard/components/settings/models-settings.js`). Admins can also customize individual tiers
+  and service models on the Brain tab from live Vertex AI discovery (`vertex_models` /
+  `set_brain_models`), which probes each candidate model on Vertex AI and restricts fallback tiers
+  to Gemini models (`agent/services/gateway/settings.mjs`, `agent/services/control/vertex-models.mjs`).
+  `config/contracts.mjs` refuses contracts whose fallback models are not Gemini.
 
 ### P-5. The repo holds nothing of any one organization
 

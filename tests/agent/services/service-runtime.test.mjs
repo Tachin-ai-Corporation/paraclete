@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { StoreUnavailable } from '../../../agent/storage/firestore.mjs';
 import {
   ADMIN_SETTINGS_PATH, createServiceRuntime, createLogger, readAdminSettings, skillDirectories,
+  effectiveServiceModels, normalizeServiceModelId,
 } from '../../../agent/services/service-runtime.mjs';
 
 function instanceFile(over = {}) {
@@ -100,4 +101,26 @@ test('skill directories: base, generic role, the chosen role when it differs, th
   assert.deepEqual(norm(skillDirectories(pathsFor('analyst'))), [
     '/opt/paraclete/skills', '/opt/paraclete/roles/generic/skills', '/opt/paraclete/roles/analyst/skills', '/var/lib/paraclete/skills',
   ]);
+});
+
+test('effectiveServiceModels resolves valid Google overrides and ignores invalid or Anthropic ones', () => {
+  const runtime = createServiceRuntime({ service: 'brain', instancePath: instanceFile(), write: () => {} });
+  assert.equal(normalizeServiceModelId('vertex-google/gemini-4-neon'), 'gemini-4-neon');
+  assert.equal(normalizeServiceModelId('gemini-3.8-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeServiceModelId('vertex-anthropic/claude-opus-4-6'), null);
+
+  const eff = effectiveServiceModels(runtime.contracts, {
+    brain_models: {
+      utility: 'vertex-google/gemini-4-neon',
+      mouth: 'gemini-3.8-flash',
+      ears_preprocess: 'vertex-anthropic/claude-opus-4-6',
+    },
+  });
+  assert.deepEqual(eff.models, {
+    utility: 'gemini-4-neon',
+    ears_preprocess: runtime.contracts.ears.preprocess.model,
+    mouth: 'gemini-3.8-flash',
+  });
+  assert.deepEqual(eff.overrides, { utility: 'gemini-4-neon', mouth: 'gemini-3.8-flash' });
+  assert.deepEqual(eff.ignored, { ears_preprocess: 'vertex-anthropic/claude-opus-4-6' });
 });

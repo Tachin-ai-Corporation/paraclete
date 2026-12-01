@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { agentIdentity } from '../../../config/instance.mjs';
-import { createServiceRuntime, readAdminSettings, skillDirectories } from '../service-runtime.mjs';
+import { createServiceRuntime, effectiveServiceModels, readAdminSettings, skillDirectories } from '../service-runtime.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
 import { createNotifier } from '../../providers/notifications.mjs';
 import { createGitStore, createRemoteStore } from '../../storage/git-store.mjs';
@@ -117,10 +117,11 @@ export function buildBrain(runtime, deps = {}) {
   const author = agentIdentity(instance);
   const roleDirs = { genericDir: paths.genericRole, role: instance.role, roleDir: paths.role };
 
+  const serviceModels = effectiveServiceModels(contracts, deps.adminSettings).models;
   const vertexText = deps.vertexText || createVertexText({
     projectId: instance.project,
     location: contracts.utility.location,
-    model: contracts.utility.model,
+    model: serviceModels.utility,
     timeoutMs: contracts.utility.timeout_ms,
     enforceSchemaTimeoutMs: contracts.utility.enforce_schema_timeout_ms,
     enforceSchemaMaxAttempts: contracts.utility.enforce_schema_max_attempts,
@@ -486,7 +487,8 @@ export function buildBrain(runtime, deps = {}) {
 /** Starts the brain service: the systemd unit's entry point. */
 export async function main() {
   const runtime = createServiceRuntime({ service: 'brain' });
-  const brain = buildBrain(runtime);
+  const adminSettings = await readAdminSettings(runtime.db, { strict: true });
+  const brain = buildBrain(runtime, { adminSettings });
   const shutdown = (signal) => {
     runtime.log('INFO', `brain stopping on ${signal}`);
     brain.stop().then(() => process.exit(0));

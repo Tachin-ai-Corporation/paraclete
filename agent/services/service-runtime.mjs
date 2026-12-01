@@ -92,8 +92,67 @@ export function createServiceRuntime({
 }
 
 /**
- * The admin settings document: what a dashboard admin changes (effort, Claude on or off). The
- * dashboard and the control service write it; the brain, the gateway and the control service read it.
+ * The service model slots (`utility`, `ears_preprocess`, `mouth`) that call Vertex AI directly.
+ */
+export const SERVICE_MODEL_SLOTS = Object.freeze(['utility', 'ears_preprocess', 'mouth']);
+
+const BARE_GEMINI_ID = /^[a-z0-9][a-z0-9.@_-]*$/;
+
+/**
+ * Normalizes a service-level model override (`vertex-google/<id>` or bare `<id>`) to its bare Gemini
+ * model id. Refuses non-Google providers such as `vertex-anthropic/...`.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function normalizeServiceModelId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const bare = trimmed.startsWith('vertex-google/') ? trimmed.slice('vertex-google/'.length) : trimmed;
+  return BARE_GEMINI_ID.test(bare) ? bare : null;
+}
+
+/**
+ * Resolves effective service models (`utility`, `ears_preprocess`, `mouth`) by layering valid
+ * `settings.brain_models` overrides over contracts defaults.
+ *
+ * @param {object}      contracts  loaded contracts
+ * @param {object|null} settings   admin settings ({} when there are none)
+ * @returns {{models: {utility: string, ears_preprocess: string, mouth: string}, overrides: Record<string, string>, ignored: Record<string, unknown>|null}}
+ */
+export function effectiveServiceModels(contracts, settings) {
+  const models = {
+    utility: contracts.utility.model,
+    ears_preprocess: contracts.ears.preprocess.model,
+    mouth: contracts.mouth.model,
+  };
+  const overrides = {};
+  let ignored = null;
+  const rawMap = settings?.brain_models;
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+    return { models, overrides, ignored };
+  }
+  for (const slot of SERVICE_MODEL_SLOTS) {
+    if (!Object.hasOwn(rawMap, slot)) continue;
+    const raw = rawMap[slot];
+    if (raw === undefined || raw === null) continue;
+    const bare = normalizeServiceModelId(raw);
+    if (bare) {
+      models[slot] = bare;
+      overrides[slot] = bare;
+    } else {
+      ignored = ignored || {};
+      ignored[slot] = raw;
+    }
+  }
+  return { models, overrides, ignored };
+}
+
+/**
+ * The admin settings document: what a dashboard admin changes (effort, Claude on or off, Brain
+ * models). The dashboard and the control service write it; the brain, the ears, the mouth, the
+ * gateway and the control service read it.
  */
 export const ADMIN_SETTINGS_PATH = `${COLLECTIONS.config}/settings`;
 

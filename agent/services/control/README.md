@@ -196,10 +196,12 @@ Result:
 ### `brain_config`
 
 Params: none.
-Result: `{ settings, tiers, locations: { google, anthropic }, running, organ_max_steps,
-service_models: { utility, ears_preprocess, mouth } }`. `settings` is `config`'s; `tiers` is the
-contracts' `vertex.models`, `claude_candidates` included; `running` is the gateway probe, whose
-`models` are what the gateway actually runs.
+Result: `{ settings, tiers, default_tiers, locations: { google, anthropic }, running, organ_max_steps,
+service_models: { utility, ears_preprocess, mouth }, default_service_models: { utility, ears_preprocess, mouth } }`.
+`settings` is `config`'s; `tiers` and `service_models` are the contracts defaults layered with any
+valid overrides in `config/settings.brain_models` (`default_tiers` and `default_service_models` hold
+the contracts defaults); `running` is the gateway probe, whose `models` are what the gateway actually
+runs.
 
 ### `responsibilities`
 
@@ -268,6 +270,20 @@ cortex and the strong tier; with it off, the contracts' `cortex` and `strong`. T
 from the gateway's own code (`agent/services/gateway/settings.mjs`). `claude_model` in the result is
 that Claude model, or null with Claude off. A gateway that is not ready, or runs other models, fails the
 command with the probe in `result`; the setting stays as written.
+
+### `vertex_models`
+
+Params: `{ lookup?: string }`. Queries Vertex AI Model Garden / Publisher Models (`v1beta1/publishers/google/models` and `publishers/anthropic/models`) live as the VM's service account (filtering Google models to general-purpose Gemini LLMs and excluding `DEPRECATED` / TTS / image / audio / embedding / robotics variants). When `lookup` is given (e.g. an unlisted preview model id or `<provider>/<id>`), queries that publisher model entry directly and merges it if found.
+
+Result: `{ checked_at, project, locations: { google, anthropic }, google: [...], anthropic: [...], google_error, anthropic_error, lookup_result?, lookup_error? }`.
+
+### `set_brain_models`
+
+Params: `{ models: { [slot]: string | null } }` for tier slots (`cortex`, `strong`, `fast`, `fallback`, `claude_fallback`) and service slots (`utility`, `ears_preprocess`, `mouth`). Fallback slots only accept `vertex-google/<id>`, and service slots normalize `vertex-google/<id>` or bare `<id>` to bare `<id>`. `null` or a model matching the contracts default removes that slot's override.
+
+Before writing or restarting anything, probes each changed target model live against Vertex AI (`generateContent` for Google, `rawPredict` for Anthropic) and refuses the change if any model fails. Then patches `config/settings` (`brain_models`, `brain_models_updated_at`, `brain_models_updated_by`) and restarts whichever services changed (`gateway` for tier slots, `brain` for `utility`, `ears` for `ears_preprocess`, `mouth` for `mouth`), verifying each restarted unit is ready/active.
+
+Result: `{ brain_models, tiers, service_models, restarted, gateway }`.
 
 ### `restart_service`
 
@@ -399,6 +415,8 @@ Result: `{ account, action, email, verification_status?, accepted?, mailbox_url?
 | `claude_enabled` | `set_model` | Claude for the cortex and the strong tier. Only `true` turns it on. The gateway reads it at startup |
 | `claude_model` | `set_model` | Which Claude model runs while Claude is on: one of the contracts' `vertex.models.claude_candidates`. Absent, or a model they no longer list, means `vertex.models.claude`. The gateway reads it at startup |
 | `claude_updated_at`, `claude_updated_by` | `set_model` | When and by whom it last changed |
+| `brain_models` | `set_brain_models` | Admin overrides per organ tier (`cortex`, `strong`, `fast`, `fallback`, `claude_fallback`) and service (`utility`, `ears_preprocess`, `mouth`); read at startup by gateway, brain, ears and mouth |
+| `brain_models_updated_at`, `brain_models_updated_by` | `set_brain_models` | When and by whom `brain_models` last changed |
 | `effort` | the dashboard | One of the contracts' effort levels; `effort.default` when absent |
 | `effort_updated_at`, `effort_updated_by` | the dashboard | When and by whom the effort last changed |
 | `drive_output_folder` | the dashboard | A Drive folder id, or null: where `drive-put` saves new files when not told a folder, and what `drive_check` tests |

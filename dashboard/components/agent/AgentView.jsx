@@ -32,6 +32,7 @@ export function AgentView() {
   // One command per view, sent when its tab first opens and kept while the page is open.
   const workspace = useLazyCommand('workspace', tab === 'overview' || tab === 'memory');
   const brainConfig = useLazyCommand('brain_config', tab === 'brain');
+  const vertexModels = useLazyCommand('vertex_models', tab === 'brain');
   const status = useLazyCommand('status', tab === 'brain');
   const skills = useLazyCommand('skills', tab === 'skills');
   const config = useLazyCommand('config', tab === 'config');
@@ -46,7 +47,7 @@ export function AgentView() {
       </div>
       <Tabs tabs={TABS} active={tab} onSelect={setTab} />
       {tab === 'overview' && <OverviewTab agent={agent} agentError={agentError} agentLoading={agentLoading} workspace={workspace} />}
-      {tab === 'brain' && <BrainTab brainConfig={brainConfig} status={status} isAdmin={isAdmin} />}
+      {tab === 'brain' && <BrainTab brainConfig={brainConfig} vertexModels={vertexModels} status={status} isAdmin={isAdmin} />}
       {tab === 'memory' && <MemoryTab workspace={workspace} />}
       {tab === 'skills' && <SkillsTab skills={skills} />}
       {tab === 'config' && <ConfigTab config={config} />}

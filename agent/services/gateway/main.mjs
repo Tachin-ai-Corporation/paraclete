@@ -15,7 +15,7 @@ import { createToolRegistry } from '../../gateway/tools.mjs';
 import { createSessionStore } from '../../gateway/sessions.mjs';
 import { buildSkillCatalog } from '../../gateway/skill-catalog.mjs';
 import { createGatewayServer } from '../../gateway/server.mjs';
-import { isClaudeEnabled, claudeModel, organModels, gatewaySettings, toolLimits, sessionLimits, memoryPolicy } from './settings.mjs';
+import { isClaudeEnabled, claudeModel, organModels, effectiveTiers, gatewaySettings, toolLimits, sessionLimits, memoryPolicy } from './settings.mjs';
 
 /** The exit code for a configuration the service cannot start with (sysexits EX_CONFIG). */
 export const EXIT_CONFIG = 78;
@@ -68,18 +68,24 @@ export async function buildGateway(runtime, deps = {}) {
 
   const token = readGatewayToken(instance.gateway_token_file, readText);
   const adminSettings = await readAdminSettings(db, { strict: true });
+  const effective = effectiveTiers(contracts.vertex.models, adminSettings);
+  if (effective.ignored !== null) {
+    log('WARN', `ignoring invalid stored brain_models overrides: ${JSON.stringify(effective.ignored)}`,
+      { brain_models_ignored: effective.ignored });
+  }
   const claudeEnabled = isClaudeEnabled(adminSettings);
-  const claude = claudeModel(contracts.vertex.models, adminSettings);
+  const claude = claudeModel(effective.tiers, adminSettings);
   if (claudeEnabled && claude.ignored !== null) {
     log('WARN', `the stored Claude model ${JSON.stringify(claude.ignored)} is not one of the contracts' claude_candidates; running ${claude.model} instead`,
       { claude_model_ignored: claude.ignored });
   }
-  const models = organModels(contracts.vertex.models, { claudeEnabled, claude: claude.model });
+  const models = organModels(effective.tiers, { claudeEnabled, claude: claude.model });
+  const needsAnthropic = claudeEnabled || Object.values(models).some((m) => String(m).startsWith('vertex-anthropic/'));
 
   const clients = createClients({
     project: instance.project,
     googleLocation: contracts.vertex.location,
-    ...(claudeEnabled ? { anthropicLocation: contracts.vertex.anthropic_location } : {}),
+    ...(needsAnthropic ? { anthropicLocation: contracts.vertex.anthropic_location } : {}),
     logger: log,
   });
   const organs = createOrganRegistry({
