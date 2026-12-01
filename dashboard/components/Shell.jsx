@@ -24,6 +24,7 @@ export function Shell({ user, agentName, children }) {
   const { data: approvals } = usePoll('/api/approvals/count', 15_000);
   const counts = { approvals: approvals?.pending || 0 };
   const isActive = (href) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
+  const supportDesk = agent?.addons?.support_desk;
 
   const userInitial = (user.email || 'U').charAt(0).toUpperCase();
 
@@ -55,6 +56,18 @@ export function Shell({ user, agentName, children }) {
               {item.badge && counts[item.badge] > 0 && <span className={styles.count}>{counts[item.badge]}</span>}
             </Link>
           ))}
+          {supportDesk?.installed && supportDesk?.url && (
+            <a
+              href={supportDesk.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.navLink}
+              title={`Open Support Desk${supportDesk.version ? ` (${supportDesk.version})` : ''}`}
+            >
+              <span>Support Desk</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          )}
         </nav>
         <div className={styles.user}>
           <div className={styles.userAvatar} aria-hidden="true">{userInitial}</div>
