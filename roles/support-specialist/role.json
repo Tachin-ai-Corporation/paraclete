@@ -2,10 +2,11 @@
   "id": "support-specialist",
   "title": "Support Specialist",
   "summary": "Monitors a shared support inbox, answers routine policy-covered inquiries automatically, proposes non-routine replies in Google Chat for colloquial human approval or edits, and logs compliance-relevant threads.",
-  "version": 1,
+  "version": 2,
   "workspace": true,
   "skills": [
-    "support-triage"
+    "support-triage",
+    "support-desk"
   ],
   "gcp_roles": [],
   "setup": {

@@ -113,10 +113,44 @@ function Persona({ prompts }) {
   );
 }
 
+function AddonsState({ agent }) {
+  const sd = agent?.addons?.support_desk;
+  if (!sd?.installed) return null;
+  return (
+    <section className="card">
+      <h2 className={styles.cardTitle}>Add-ons</h2>
+      <dl className={styles.facts}>
+        <dt>Support Desk</dt>
+        <dd>
+          <span className={`badge ${STATUS_BADGE[sd.status] || 'badge-neutral'}`}>{sd.status || 'ready'}</span>
+          {sd.version && <span className="muted"> · {sd.version}</span>}
+        </dd>
+        {sd.custom_domain && (
+          <>
+            <dt>Custom domain</dt>
+            <dd><code>{sd.custom_domain}</code></dd>
+          </>
+        )}
+        {sd.url && (
+          <>
+            <dt>Portal</dt>
+            <dd>
+              <a href={sd.url} target="_blank" rel="noopener noreferrer">
+                Open Support Desk ↗
+              </a>
+            </dd>
+          </>
+        )}
+      </dl>
+    </section>
+  );
+}
+
 export function OverviewTab({ agent, agentError, agentLoading, workspace }) {
   return (
     <div className="stack">
       <InstallState agent={agent} error={agentError} loading={agentLoading} />
+      <AddonsState agent={agent} />
       <section>
         <div className={styles.sectionHead}>
           <h2>Persona</h2>
