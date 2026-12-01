@@ -14,7 +14,8 @@ import { createWorkspaceSession, mapLimit } from './workspace.mjs';
 const BASE = '/gmail/v1/users/me';
 const MAX_RESULTS = 100;
 const MAX_THREADS = 200;
-const SUMMARY_HEADERS = Object.freeze(['From', 'To', 'Cc', 'Subject', 'Date']);
+const SUMMARY_HEADERS = Object.freeze(['From', 'To', 'Cc', 'Subject', 'Date', 'Delivered-To', 'List-Id', 'Mailing-list']);
+const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 
 const NAMED_ENTITIES = Object.freeze({
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
@@ -138,6 +139,9 @@ export function parseMessage(raw) {
     precedence: header(headers, 'Precedence'),
     listId: header(headers, 'List-Id'),
     listUnsubscribe: header(headers, 'List-Unsubscribe'),
+    mailingList: header(headers, 'Mailing-list'),
+    deliveredTo: header(headers, 'Delivered-To'),
+    xOriginalSender: header(headers, 'X-Original-Sender'),
     returnPath: header(headers, 'Return-Path'),
     text: plain.length ? plain.join('\n').replace(/\r\n/g, '\n').trim() : htmlToText(html.join('\n')),
     html: !plain.length && html.length > 0,
@@ -155,10 +159,105 @@ export function summarizeMessage(raw) {
     snippet: decodeEntities(raw?.snippet || ''),
     from: header(headers, 'From'),
     to: header(headers, 'To'),
+    cc: header(headers, 'Cc'),
+    deliveredTo: header(headers, 'Delivered-To'),
+    listId: header(headers, 'List-Id'),
+    mailingList: header(headers, 'Mailing-list'),
     subject: header(headers, 'Subject'),
     date: header(headers, 'Date'),
     internalDate: raw?.internalDate ? Number(raw.internalDate) : null,
   };
+}
+
+/** True when a Gmail search query explicitly targets Spam, Trash, or `in:anywhere`. Pure. */
+export function queryIncludesSpamTrash(query) {
+  return /\b(?:in|label):(?:anywhere|spam|trash)\b/i.test(String(query ?? ''));
+}
+
+function escapeRegExp(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * True when message list headers (`Mailing-list`, `List-Id`, `List-Unsubscribe`) show it was
+ * delivered through one of our Workspace/support Google Groups rather than an external newsletter.
+ * Pure.
+ *
+ * @param {object} msg
+ * @param {string|string[]} [groupEmails]
+ * @param {string|string[]} [groupDomains]
+ * @returns {boolean}
+ */
+export function isGroupDelivery(msg, groupEmails = [], groupDomains = []) {
+  const rawEmails = typeof groupEmails === 'string' ? [groupEmails] : [...(groupEmails || [])];
+  const emails = rawEmails.map(extractEmailAddress).filter(Boolean);
+  const rawDomains = typeof groupDomains === 'string' ? [groupDomains] : [...(groupDomains || [])];
+  const domains = rawDomains
+    .map((d) => String(d || '').trim().toLowerCase().replace(/^@/, ''))
+    .filter((d) => d && !CONSUMER_DOMAINS.has(d));
+
+  const mailingList = String(msg?.mailingList || '').toLowerCase();
+  const listId = String(msg?.listId || '').toLowerCase();
+  const listUnsubscribe = String(msg?.listUnsubscribe || '').toLowerCase();
+  if (!mailingList && !listId) return false;
+
+  for (const addr of emails) {
+    const at = addr.lastIndexOf('@');
+    if (at <= 0) continue;
+    const local = addr.slice(0, at);
+    const dom = addr.slice(at + 1);
+    const listTag = `<${local}.${dom}>`;
+    if (mailingList.includes(`list ${addr}`) || listId.includes(listTag)) return true;
+  }
+
+  for (const dom of domains) {
+    if (new RegExp(`\\blist\\s+[a-z0-9._%+-]+@${escapeRegExp(dom)}\\b`).test(mailingList)) return true;
+    if (
+      listId.includes(`.${dom}>`)
+      && (
+        mailingList.includes(`@${dom}`)
+        || listUnsubscribe.includes('googlegroups.com')
+        || listUnsubscribe.includes(`groups.google.com/a/${dom}/`)
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the customer/external reply recipient for a message, skipping any Google Group list
+ * address on `Reply-To`/`From` and falling back to `X-Original-Sender` when DMARC rewrites `From`.
+ * Pure.
+ *
+ * @param {object} original
+ * @param {object} [o]
+ * @param {string} [o.to]
+ * @param {string} [o.from]
+ * @param {string[]} [o.groupAddresses]
+ * @returns {string}
+ */
+export function resolveReplyRecipient(original, { to = '', from = '', groupAddresses = [] } = {}) {
+  const explicitTo = String(to || '').trim();
+  if (explicitTo) return explicitTo;
+
+  const ownGroupSet = new Set([extractEmailAddress(from), ...(groupAddresses || []).map(extractEmailAddress)].filter(Boolean));
+  const isOwnGroupAddr = (addr) => Boolean(addr) && (ownGroupSet.has(addr) || isGroupDelivery(original, [addr]));
+
+  const replyToRaw = String(original?.replyTo || '').trim();
+  const replyToAddr = extractEmailAddress(replyToRaw);
+  if (replyToRaw && !isOwnGroupAddr(replyToAddr)) return replyToRaw;
+
+  const fromRaw = String(original?.from || '').trim();
+  const fromAddr = extractEmailAddress(fromRaw);
+  if (fromRaw && !isOwnGroupAddr(fromAddr)) return fromRaw;
+
+  const xOrigRaw = String(original?.xOriginalSender || '').trim();
+  const xOrigAddr = extractEmailAddress(xOrigRaw);
+  if (xOrigRaw && !isOwnGroupAddr(xOrigAddr)) return xOrigRaw;
+
+  return replyToRaw || fromRaw;
 }
 
 /**
@@ -250,7 +349,7 @@ function wrapBase64(b64) {
  *   inReplyTo: string, references: string, threadId: string|null}}
  */
 export function buildReplyMime({ original = {}, body, from = '', to = '', cc = '', subject = '' } = {}) {
-  const recipient = String(to || original?.replyTo || original?.from || '').trim();
+  const recipient = resolveReplyRecipient(original, { to, from });
   if (!recipient) throw new Error('cannot build reply: recipient address is missing');
   const bodyText = String(body ?? '').replace(/\r?\n/g, '\r\n').trim();
   if (!bodyText) throw new Error('cannot build reply: body is empty');
@@ -326,16 +425,18 @@ export function createGmailClient(options = {}) {
      * @param {object} o
      * @param {string} o.query  Gmail search syntax: from:, to:, subject:, newer_than:2d, has:attachment...
      * @param {number} [o.limit] at most this many (default 20, at most 100)
+     * @param {boolean} [o.includeSpamTrash] include Spam and Trash (auto-enabled for `in:anywhere`, `in:spam`, `in:trash`, `label:spam`, `label:trash`)
      * @returns {Promise<{messages: object[], capped: boolean, estimate: number}>}
      */
-    async search({ query, limit = 20 } = {}) {
+    async search({ query, limit = 20, includeSpamTrash } = {}) {
       const cap = Math.min(Math.max(Number.isInteger(limit) ? limit : 20, 1), MAX_RESULTS);
+      const withSpamTrash = includeSpamTrash === true || queryIncludesSpamTrash(query);
       const found = [];
       let pageToken;
       let estimate = 0;
       do {
         const page = await session.request('gmail', 'GET', `${BASE}/messages`, {
-          query: { q: query, maxResults: cap - found.length, pageToken },
+          query: { q: query, maxResults: cap - found.length, pageToken, ...(withSpamTrash ? { includeSpamTrash: true } : {}) },
           about: { what: 'the mailbox' },
         });
         found.push(...(page.messages || []));
@@ -368,14 +469,16 @@ export function createGmailClient(options = {}) {
      * @param {number} [o.limit]  maximum threads to fetch (default 50, at most 200)
      * @returns {Promise<{threads: Array<{id: string, messages: object[]}>, capped: boolean, estimate: number}>}
      */
-    async listThreads({ query = '', limit = 50 } = {}) {
+    async listThreads({ query = '', limit = 50, includeSpamTrash } = {}) {
       const cap = Math.min(Math.max(Number.isInteger(limit) ? limit : 50, 1), MAX_THREADS);
+      const withSpamTrash = includeSpamTrash === true || queryIncludesSpamTrash(query);
       const found = [];
       let pageToken;
       let estimate = 0;
       do {
         const qParams = { maxResults: Math.min(MAX_RESULTS, cap - found.length) };
         if (String(query || '').trim()) qParams.q = String(query).trim();
+        if (withSpamTrash) qParams.includeSpamTrash = true;
         if (pageToken) qParams.pageToken = pageToken;
         const page = await session.request('gmail', 'GET', `${BASE}/threads`, {
           query: qParams,

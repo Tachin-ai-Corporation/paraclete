@@ -38,6 +38,8 @@ function makeRawMsg({
   autoSubmitted = '',
   precedence = '',
   listId = '',
+  mailingList = '',
+  xOriginalSender = '',
   listUnsubscribe = '',
   returnPath = '',
 }) {
@@ -52,6 +54,8 @@ function makeRawMsg({
   if (autoSubmitted) headers.push({ name: 'Auto-Submitted', value: autoSubmitted });
   if (precedence) headers.push({ name: 'Precedence', value: precedence });
   if (listId) headers.push({ name: 'List-Id', value: listId });
+  if (mailingList) headers.push({ name: 'Mailing-list', value: mailingList });
+  if (xOriginalSender) headers.push({ name: 'X-Original-Sender', value: xOriginalSender });
   if (listUnsubscribe) headers.push({ name: 'List-Unsubscribe', value: listUnsubscribe });
   if (returnPath) headers.push({ name: 'Return-Path', value: returnPath });
   return {
@@ -342,5 +346,96 @@ describe('support-inbox', () => {
     assert.deepEqual(env.delivery_address, { channel: 'gchat', space: 'spaces/AAA', thread: 'spaces/AAA/threads/t1' });
     assert.equal(env.source_meta.notification_type, 'inbox_update');
     assert.equal(env.output, 'Setup complete; 1 open ticket.');
+  });
+
+  test('Google Group Each email deliveries classify external customers properly and SENT-only intake scans warn cleanly', async () => {
+    const dir = scratch();
+    const threadsData = {
+      't-group-direct': [
+        makeRawMsg({
+          id: 'm-gd1',
+          threadId: 't-group-direct',
+          from: 'Clinic User <clinic@example.org>',
+          to: 'support@example.com',
+          subject: 'Patient access help',
+          hoursAgo: 3,
+          precedence: 'list',
+          listId: '<support.example.com>',
+          mailingList: 'list support@example.com; contact support+owners@example.com',
+          listUnsubscribe: '<mailto:unsub@example.net>',
+        }),
+      ],
+      't-group-dmarc': [
+        makeRawMsg({
+          id: 'm-gd2',
+          threadId: 't-group-dmarc',
+          from: "'Pat External' via Support <support@example.com>",
+          replyTo: 'support@example.com',
+          to: 'support@example.com',
+          xOriginalSender: 'pat@example.net',
+          subject: 'NPI onboarding question',
+          hoursAgo: 2,
+          precedence: 'list',
+          listId: '<support.example.com>',
+          mailingList: 'list support@example.com; contact support+owners@example.com',
+        }),
+      ],
+    };
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/settings/sendAs', () => json({
+        sendAs: [
+          { sendAsEmail: 'agent@example.com', isPrimary: true, verificationStatus: 'accepted' },
+          { sendAsEmail: 'support@example.com', isPrimary: false, verificationStatus: 'accepted' },
+        ],
+      })],
+      ['GET', '/gmail/v1/users/me/threads', () => json({ threads: Object.keys(threadsData).map((id) => ({ id })), resultSizeEstimate: 2 })],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/, (call, m) => json({ id: m[1], messages: threadsData[m[1]] })],
+    ]);
+    const gmail = createGmailClient({ instance: INSTANCE, fetch: google.fetch, getDwdToken: fakeTokens() });
+
+    const groupScan = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--intake', 'support@example.com', '--json'],
+      { stdout, stderr, gmail, snapshotFile: join(dir, 'snap1.json'), ledgerFile: join(dir, 'ledger.json'), now: () => NOW },
+    ));
+    assert.equal(groupScan.code, 0, groupScan.err);
+    const parsed = JSON.parse(groupScan.out);
+    assert.deepEqual(parsed.warnings, []);
+    assert.equal(parsed.counts.unanswered, 2);
+    assert.equal(parsed.counts.automated, 0);
+    const byId = Object.fromEntries(parsed.threads.map((t) => [t.threadId, t]));
+    assert.equal(byId['t-group-direct'].requesterEmail, 'clinic@example.org');
+    assert.equal(byId['t-group-direct'].groupDelivered, true);
+    assert.equal(byId['t-group-dmarc'].requesterEmail, 'pat@example.net');
+    assert.equal(byId['t-group-dmarc'].requesterName, 'Pat External');
+
+    // SENT-only scan emits an actionable Each email warning.
+    const sentOnlyThreads = {
+      't-sent-only': [
+        makeRawMsg({
+          id: 'm-so1',
+          threadId: 't-sent-only',
+          from: 'agent@example.com',
+          replyTo: 'customer@example.org',
+          to: 'support@example.com',
+          labelIds: ['SENT'],
+          hoursAgo: 4,
+        }),
+      ],
+    };
+    const sentOnlyGoogle = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/threads', () => json({ threads: [{ id: 't-sent-only' }], resultSizeEstimate: 1 })],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/t-sent-only$/, () => json({ id: 't-sent-only', messages: sentOnlyThreads['t-sent-only'] })],
+    ]);
+    const sentOnlyGmail = createGmailClient({ instance: INSTANCE, fetch: sentOnlyGoogle.fetch, getDwdToken: fakeTokens() });
+    const sentScan = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--intake', 'support@example.com', '--json'],
+      { stdout, stderr, gmail: sentOnlyGmail, snapshotFile: join(dir, 'snap2.json'), ledgerFile: join(dir, 'ledger.json'), now: () => NOW },
+    ));
+    assert.equal(sentScan.code, 0, sentScan.err);
+    const sentParsed = JSON.parse(sentScan.out);
+    assert.equal(sentParsed.threads[0].sentOnly, true);
+    assert.equal(sentParsed.warnings.length, 1);
+    assert.match(sentParsed.warnings[0], /SENT folder/);
+    assert.match(sentParsed.warnings[0], /Each email/);
   });
 });

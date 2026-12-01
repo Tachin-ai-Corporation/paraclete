@@ -7,13 +7,23 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
-import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
+import {
+  createGmailClient, extractEmailAddress, isGroupDelivery, resolveReplyRecipient,
+} from '../../../../agent/providers/workspace-gmail.mjs';
 import { getEntry, ledgerPath, upsertEntry } from './support-ledger.mjs';
 
 export const USAGE = 'Usage: gmail-reply <message-id> [--from "<address>"] [--to "<address>"] [--cc "<addresses>"] (--body "<text>" | --stdin | --use-draft) [--auto] [--soc2] [--allow-followup] [--force] [--json]';
 
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
 const NOREPLY_LOCAL = /^(no-?reply|donotreply|do-not-reply|mailer-daemon|postmaster|bounces?)@/;
+const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+
+function emailDomain(addr) {
+  const s = String(addr || '').trim().toLowerCase();
+  const idx = s.lastIndexOf('@');
+  const dom = idx >= 0 ? s.slice(idx + 1) : '';
+  return dom && !CONSUMER_DOMAINS.has(dom) ? dom : '';
+}
 
 /**
  * Checks whether replying to `original` is unsafe (self-loop, bulk/auto-responder, or noreply).
@@ -35,8 +45,15 @@ export function safetyProblem({ original, recipientEmail, agentEmail, fromEmail 
     return `message carries Auto-Submitted: ${original.autoSubmitted} (automated message; mark skipped instead)`;
   }
   const precedence = String(original?.precedence || '').trim().toLowerCase();
-  if (/^(bulk|list|junk|auto_reply)$/.test(precedence)) {
+  if (/^(bulk|junk|auto_reply)$/.test(precedence)) {
     return `message carries Precedence: ${original.precedence} (bulk/automated message; mark skipped instead)`;
+  }
+  if (precedence === 'list') {
+    const agentDomain = emailDomain(agentEmail);
+    const ownGroup = isGroupDelivery(original, [fromEmail].filter(Boolean), agentDomain ? [agentDomain] : []);
+    if (!ownGroup) {
+      return `message carries Precedence: ${original.precedence} (bulk/automated message; mark skipped instead)`;
+    }
   }
   if (NOREPLY_LOCAL.test(recipientEmail)) {
     return `recipient '${recipientEmail}' looks like an automated no-reply address`;
@@ -146,7 +163,7 @@ export async function main(argv, deps = {}) {
 
     const original = await gmail.getMessage(args.id);
     const effectiveFrom = args.from || existing?.draftFrom || '';
-    const recipient = args.to || original.replyTo || original.from;
+    const recipient = resolveReplyRecipient(original, { to: args.to, from: effectiveFrom });
     const problem = safetyProblem({
       original,
       recipientEmail: extractEmailAddress(recipient),
@@ -204,7 +221,7 @@ export async function main(argv, deps = {}) {
         original,
         body: bodyText,
         from: effectiveFrom,
-        to: args.to,
+        to: args.to || recipient,
         cc: args.cc,
       });
       if (existing?.gmailDraftId && typeof gmail.deleteDraft === 'function') {

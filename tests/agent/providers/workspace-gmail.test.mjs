@@ -5,8 +5,9 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createGmailClient, parseMessage, htmlToText, decodeEntities, extractEmailAddress, encodeHeaderValue, buildReplyMime,
-  sharedMailboxDraftUrl, sharedMailboxThreadUrl,
+  createGmailClient, parseMessage, summarizeMessage, htmlToText, decodeEntities, extractEmailAddress,
+  encodeHeaderValue, buildReplyMime, sharedMailboxDraftUrl, sharedMailboxThreadUrl,
+  queryIncludesSpamTrash, isGroupDelivery, resolveReplyRecipient,
 } from '../../../agent/providers/workspace-gmail.mjs';
 import { INSTANCE, json, googleError, fakeTokens, fakeGoogle } from './workspace-fakes.mjs';
 
@@ -91,8 +92,54 @@ describe('the mailbox', () => {
     assert.equal(found.estimate, 3);
     assert.equal(google.calls[0].url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from%3Apat%40example.com+newer_than%3A7d&maxResults=3');
     const meta = google.calls.find((c) => c.path.endsWith('/m1'));
-    assert.equal(meta.url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date');
+    assert.equal(meta.url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Delivered-To&metadataHeaders=List-Id&metadataHeaders=Mailing-list');
     assert.ok(google.calls.every((c) => c.method === 'GET' && c.headers.Authorization === 'Bearer tok-gmail.readonly'));
+  });
+
+  test('search and listThreads set includeSpamTrash for in:anywhere/spam/trash and summarizeMessage exposes delivery headers', async () => {
+    assert.equal(queryIncludesSpamTrash('to:support@example.com in:anywhere'), true);
+    assert.equal(queryIncludesSpamTrash('label:spam'), true);
+    assert.equal(queryIncludesSpamTrash('in:trash newer_than:7d'), true);
+    assert.equal(queryIncludesSpamTrash('in:inbox'), false);
+
+    const groupRaw = {
+      ...MESSAGE,
+      id: 'm-grp',
+      payload: {
+        ...MESSAGE.payload,
+        headers: [
+          ...MESSAGE.payload.headers,
+          { name: 'Delivered-To', value: 'agent@example.com' },
+          { name: 'Mailing-list', value: 'list support@example.com; contact support+owners@example.com' },
+          { name: 'X-Original-Sender', value: 'pat@example.org' },
+        ],
+      },
+    };
+    const parsed = parseMessage(groupRaw);
+    assert.equal(parsed.deliveredTo, 'agent@example.com');
+    assert.equal(parsed.mailingList, 'list support@example.com; contact support+owners@example.com');
+    assert.equal(parsed.xOriginalSender, 'pat@example.org');
+
+    const summary = summarizeMessage(groupRaw);
+    assert.equal(summary.deliveredTo, 'agent@example.com');
+    assert.equal(summary.listId, '<list.example.com>');
+    assert.equal(summary.mailingList, 'list support@example.com; contact support+owners@example.com');
+
+    assert.equal(isGroupDelivery(parsed, ['support@example.com']), true);
+    assert.equal(isGroupDelivery(parsed, [], ['example.com']), true);
+    assert.equal(isGroupDelivery(parsed, ['other@example.net'], ['example.net']), false);
+
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/messages', () => json({ messages: [{ id: 'm-grp' }] })],
+      ['GET', '/gmail/v1/users/me/messages/m-grp', () => json(groupRaw)],
+      ['GET', '/gmail/v1/users/me/threads', () => json({ threads: [{ id: 't1' }] })],
+      ['GET', '/gmail/v1/users/me/threads/t1', () => json({ id: 't1', messages: [groupRaw] })],
+    ]);
+    const g = client(google);
+    await g.search({ query: 'to:support@example.com in:anywhere', limit: 5 });
+    assert.equal(google.calls[0].params.get('includeSpamTrash'), 'true');
+    await g.listThreads({ query: 'in:spam', limit: 5 });
+    assert.equal(google.calls[2].params.get('includeSpamTrash'), 'true');
   });
 
   test('search says when more match than the limit', async () => {
@@ -170,6 +217,25 @@ describe('sending threaded replies', () => {
 
     const noDupRe = buildReplyMime({ original: { ...original, subject: 'Re: Already prefixed' }, body: 'Noted.' });
     assert.equal(noDupRe.subject, 'Re: Already prefixed');
+
+    // Google Group Reply-To skipped in favor of From, and DMARC From rewrite unwrapped via X-Original-Sender.
+    const groupMsg = {
+      ...original,
+      from: 'Customer <cust@example.net>',
+      replyTo: 'support@example.com',
+      listId: '<support.example.com>',
+      mailingList: 'list support@example.com; contact support+owners@example.com',
+    };
+    assert.equal(resolveReplyRecipient(groupMsg, { from: 'support@example.com' }), 'Customer <cust@example.net>');
+    const dmarcMsg = {
+      ...original,
+      from: "'Customer' via Support <support@example.com>",
+      replyTo: 'support@example.com',
+      xOriginalSender: 'cust@example.net',
+      listId: '<support.example.com>',
+      mailingList: 'list support@example.com; contact support+owners@example.com',
+    };
+    assert.equal(resolveReplyRecipient(dmarcMsg, { from: 'support@example.com' }), 'cust@example.net');
   });
 
   test('sendReply reads with gmail.readonly and posts to messages/send with gmail.send', async () => {

@@ -225,6 +225,38 @@ describe('gmail-reply', () => {
     ));
     assert.equal(blockSelf.code, 1);
     assert.match(blockSelf.err, /outbound alias/);
+
+    // Own Google Group delivery (Precedence: list + List-Id/Mailing-list + group Reply-To) replies safely to original sender.
+    const groupMail = {
+      ...SAMPLE_MESSAGE,
+      id: 'msg-own-group',
+      from: 'Customer <customer@example.org>',
+      replyTo: 'support@example.com',
+      precedence: 'list',
+      listId: '<support.example.com>',
+      mailingList: 'list support@example.com; contact support+owners@example.com',
+    };
+    const okGroup = await capture((stdout, stderr) => gmailReply.main(
+      ['msg-own-group', '--from', 'support@example.com', '--body', 'Group reply', '--json'],
+      { stdout, stderr, gmail: { ...gmail, getMessage: async () => groupMail }, ledgerFile, now: () => NOW + 12_000 },
+    ));
+    assert.equal(okGroup.code, 0, okGroup.err);
+    assert.equal(JSON.parse(okGroup.out).to, 'Customer <customer@example.org>');
+
+    // External mailing-list (Precedence: list + foreign List-Id) is still blocked.
+    const externalListMail = {
+      ...SAMPLE_MESSAGE,
+      id: 'msg-ext-list',
+      precedence: 'list',
+      listId: '<newsletter.example.net>',
+      mailingList: 'list newsletter@example.net',
+    };
+    const blockList = await capture((stdout, stderr) => gmailReply.main(
+      ['msg-ext-list', '--from', 'support@example.com', '--body', 'hi'],
+      { stdout, stderr, gmail: { ...gmail, getMessage: async () => externalListMail }, ledgerFile },
+    ));
+    assert.equal(blockList.code, 1);
+    assert.match(blockList.err, /Precedence: list/);
   });
 
   test('tracks approved_as_is vs edited_before_send and support-ledger stats summarizes quality', async () => {
@@ -427,6 +459,27 @@ describe('support-preflight', () => {
     ], { stdout, stderr, gmail, docs, sheets, db }));
     assert.equal(customShareRun.code, 0, customShareRun.err);
     assert.deepEqual(shareCalls, [{ id: 'sheet-1234567890', domain: 'example.org', role: 'reader' }]);
+
+    // SENT-only intake matches warn explicitly about Google Group Each email delivery.
+    const sentOnlyGmail = {
+      ...gmail,
+      search: async ({ query }) => (query.includes('in:anywhere')
+        ? { messages: [{ id: 'm-sent-1', labelIds: ['SENT'] }, { id: 'm-sent-2', labelIds: ['SENT'] }] }
+        : { messages: [] }),
+    };
+    const sentOnlyRun = await capture((stdout, stderr) => supportPreflight.main([
+      '--intake', 'support@example.com',
+      '--from', 'support@example.com',
+      '--space', 'spaces/AAA',
+      '--policy-doc', 'doc-1234567890',
+      '--soc2-sheet', 'sheet-1234567890',
+      '--json',
+    ], { stdout, stderr, gmail: sentOnlyGmail, docs, sheets, db }));
+    assert.equal(sentOnlyRun.code, 0, sentOnlyRun.err);
+    const intakeWarn = JSON.parse(sentOnlyRun.out).checks.find((c) => c.check === 'intake_mailbox');
+    assert.equal(intakeWarn.warning, 'sent_only_no_inbound_group_delivery');
+    assert.equal(intakeWarn.inboundDeliveryVerified, false);
+    assert.match(intakeWarn.detail, /Each email/);
   });
 });
 

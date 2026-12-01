@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { makeAddress } from '../../../../agent/providers/channel.mjs';
-import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
+import { createGmailClient, extractEmailAddress, isGroupDelivery } from '../../../../agent/providers/workspace-gmail.mjs';
 import { WORK_SCHEMA } from '../../../../agent/work/work-schema.mjs';
 import { validate } from '../../../../agent/work/validate-schema.mjs';
 import { ledgerPath, loadLedger } from './support-ledger.mjs';
@@ -67,25 +67,44 @@ export function normalizeTopic(subject) {
 }
 
 /**
- * Resolves the effective sender identity of a message: when an inbound ticket arrives through an
- * internal web-form relay with a non-automated `Reply-To`, uses `Reply-To` as the sender and keeps
- * the `From` address in `relayedBy`. Pure.
+ * Resolves the effective sender identity of a message:
+ * 1. When an inbound ticket arrives through an internal web-form relay with a non-automated `Reply-To`
+ *    (that is not a support Google Group list address), uses `Reply-To` and keeps `From` in `relayedBy`.
+ * 2. When a Google Group DMARC rewrite sets `From: "'Alice' via Support" <support@...>` with
+ *    `X-Original-Sender: alice@...`, unwraps `X-Original-Sender` and strips `"via ..."`.
+ * Pure.
  *
  * @param {object} msg
+ * @param {object} [o]
+ * @param {Set<string>} [o.groupAddresses]
  * @returns {{email: string, name: string, relayedBy: string|null}}
  */
-export function effectiveSender(msg) {
+export function effectiveSender(msg, { groupAddresses = new Set() } = {}) {
   const fromEmail = extractEmailAddress(msg?.from || '');
   const fromName = displayNameFrom(msg?.from || '');
   const replyToEmail = extractEmailAddress(msg?.replyTo || '');
   const replyToName = displayNameFrom(msg?.replyTo || '');
+  const isOwnGroupAddr = (addr) => Boolean(addr) && (groupAddresses.has(addr) || isGroupDelivery(msg, [addr]));
   if (
     replyToEmail
     && replyToEmail !== fromEmail
+    && !isOwnGroupAddr(replyToEmail)
     && !AUTOMATED_LOCAL.test(replyToEmail)
     && !/[._-]noreply@/i.test(replyToEmail)
   ) {
     return { email: replyToEmail, name: replyToName || fromName, relayedBy: fromEmail || null };
+  }
+  if (isOwnGroupAddr(fromEmail)) {
+    const xOrigEmail = extractEmailAddress(msg?.xOriginalSender || '');
+    if (
+      xOrigEmail
+      && !isOwnGroupAddr(xOrigEmail)
+      && !AUTOMATED_LOCAL.test(xOrigEmail)
+      && !/[._-]noreply@/i.test(xOrigEmail)
+    ) {
+      const cleanedName = fromName.replace(/\s*'?\s*via\s+.+$/i, '').replace(/^['"]+|['"]+$/g, '').trim();
+      return { email: xOrigEmail, name: cleanedName, relayedBy: fromEmail || null };
+    }
   }
   return { email: fromEmail, name: fromName, relayedBy: null };
 }
@@ -97,24 +116,29 @@ export function effectiveSender(msg) {
  * @param {object} [o]
  * @param {Set<string>} [o.ourAddresses]
  * @param {Set<string>} [o.ourDomains]
+ * @param {Set<string>} [o.groupAddresses]
  * @returns {'automated'|'our_team'|'external'}
  */
-export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomains = new Set() } = {}) {
+export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomains = new Set(), groupAddresses = new Set() } = {}) {
   const autoSubmitted = String(msg?.autoSubmitted || '').trim().toLowerCase();
   const precedence = String(msg?.precedence || '').trim().toLowerCase();
   const returnPath = String(msg?.returnPath || '').trim();
+  const ownGroup = isGroupDelivery(msg, [...ourAddresses, ...groupAddresses], [...ourDomains]);
 
   if (
     (autoSubmitted && autoSubmitted !== 'no')
-    || /^(bulk|list|junk|auto_reply)$/.test(precedence)
-    || Boolean(String(msg?.listId || '').trim())
-    || Boolean(String(msg?.listUnsubscribe || '').trim())
+    || /^(bulk|junk|auto_reply)$/.test(precedence)
+    || (!ownGroup && (
+      precedence === 'list'
+      || Boolean(String(msg?.listId || '').trim())
+      || Boolean(String(msg?.listUnsubscribe || '').trim())
+    ))
     || returnPath === '<>'
   ) {
     return 'automated';
   }
 
-  const { email } = effectiveSender(msg);
+  const { email } = effectiveSender(msg, { groupAddresses });
   if (AUTOMATED_LOCAL.test(email) || /[._-]noreply@/i.test(email)) {
     return 'automated';
   }
@@ -134,24 +158,26 @@ export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomain
  * @param {object} [o]
  * @param {Set<string>} [o.ourAddresses]
  * @param {Set<string>} [o.ourDomains]
+ * @param {Set<string>} [o.groupAddresses]
+ * @param {string} [o.intake]
  * @param {object} [o.ledgerEntries]
  * @param {number} [o.nowMs]
  * @returns {object}
  */
-export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = new Set(), ledgerEntries = {}, nowMs = Date.now() } = {}) {
+export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = new Set(), groupAddresses = new Set(), intake = '', ledgerEntries = {}, nowMs = Date.now() } = {}) {
   const rawMsgs = Array.isArray(thread?.messages) ? thread.messages : [];
   const ordered = rawMsgs
     .map((m, idx) => ({ m, idx, ms: messageTimeMs(m) }))
     .sort((a, b) => (a.ms - b.ms) || (a.idx - b.idx))
     .map(({ m, ms }) => {
-      const eff = effectiveSender(m);
+      const eff = effectiveSender(m, { groupAddresses });
       return {
         ...m,
         timeMs: ms,
         senderEmail: eff.email,
         senderName: eff.name,
         relayedBy: eff.relayedBy,
-        senderRole: classifyMessageSender(m, { ourAddresses, ourDomains }),
+        senderRole: classifyMessageSender(m, { ourAddresses, ourDomains, groupAddresses }),
       };
     });
 
@@ -211,6 +237,12 @@ export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = 
   const participants = [...new Set(ordered.map((m) => m.senderEmail).filter(Boolean))];
   const snippetSource = (latestExternal || latestMsg)?.snippet || (latestExternal || latestMsg)?.text || '';
   const snippet = String(snippetSource).replace(/\s+/g, ' ').trim().slice(0, 180);
+  const isSentOnlyMsg = (m) => Array.isArray(m?.labelIds)
+    && m.labelIds.includes('SENT')
+    && !m.labelIds.includes('INBOX')
+    && !isGroupDelivery(m, [...ourAddresses, ...groupAddresses], [...ourDomains]);
+  const sentOnly = ordered.length > 0 && ordered.every(isSentOnlyMsg);
+  const groupDelivered = ordered.some((m) => isGroupDelivery(m, intake ? [intake] : [...groupAddresses, ...ourAddresses]));
 
   return {
     threadId: thread?.id || firstMsg?.threadId || '',
@@ -221,6 +253,8 @@ export function classifyThread(thread, { ourAddresses = new Set(), ourDomains = 
     state,
     reopened,
     pendingReview,
+    sentOnly,
+    groupDelivered,
     ledgerStatus,
     requesterEmail,
     requesterName,
@@ -296,9 +330,19 @@ export function summarizeSnapshot(threads, meta = {}) {
     }
   }
 
+  const sentOnlyThreads = threads.filter((t) => t.sentOnly).length;
+  const inboundThreads = threads.length - sentOnlyThreads;
+  const warnings = [];
+  if (meta.intake && threads.length > 0 && inboundThreads === 0) {
+    warnings.push(
+      `All ${threads.length} matching thread(s) for ${meta.intake} exist only in ${meta.mailbox}'s SENT folder (0 inbound deliveries). Confirm ${meta.mailbox} is a member of Google Group ${meta.intake} with Subscription set to "Each email".`,
+    );
+  }
+
   const byActivity = (a, b) => (b.unanswered - a.unanswered) || (b.threads - a.threads);
   return {
     ...meta,
+    warnings,
     counts,
     aging,
     topDomains: [...domainMap.values()].sort(byActivity).slice(0, 10),
@@ -456,6 +500,8 @@ export function parseArgs(argv) {
 async function resolveTeamIdentity(gmail, opts) {
   const ourAddresses = new Set(opts.ourAddresses || []);
   const ourDomains = new Set(opts.ourDomains || []);
+  const groupAddresses = new Set();
+  const primaryAccount = extractEmailAddress(gmail.account);
   const addAddress = (addr) => {
     const email = extractEmailAddress(addr);
     if (!email) return;
@@ -464,16 +510,26 @@ async function resolveTeamIdentity(gmail, opts) {
     if (dom && !CONSUMER_DOMAINS.has(dom)) ourDomains.add(dom);
   };
   addAddress(gmail.account);
-  if (opts.intake) addAddress(opts.intake);
+  if (opts.intake) {
+    const intakeEmail = extractEmailAddress(opts.intake);
+    if (intakeEmail) {
+      addAddress(intakeEmail);
+      if (intakeEmail !== primaryAccount) groupAddresses.add(intakeEmail);
+    }
+  }
   if (typeof gmail.listSendAs === 'function') {
     try {
       const { aliases } = await gmail.listSendAs();
-      for (const a of aliases || []) addAddress(a.sendAsEmail);
+      for (const a of aliases || []) {
+        addAddress(a.sendAsEmail);
+        const aliasEmail = extractEmailAddress(a.sendAsEmail);
+        if (!a.isPrimary && aliasEmail && aliasEmail !== primaryAccount) groupAddresses.add(aliasEmail);
+      }
     } catch {
       // Best-effort only: Send-As discovery may be omitted in restricted mocks or read-only checks.
     }
   }
-  return { ourAddresses, ourDomains };
+  return { ourAddresses, ourDomains, groupAddresses };
 }
 
 function buildScanQuery({ query, intake, days }) {
@@ -502,6 +558,7 @@ function formatScanReport(snapshot, rowsLimit = 25) {
     `Read-only inbox audit (${snapshot.mailbox} | query: ${JSON.stringify(snapshot.query)} | scanned ${snapshot.scannedAt}):`,
     `- Threads: ${counts.total}${snapshot.capped ? ` (capped; est. ~${snapshot.estimate})` : ''} — unanswered=${counts.unanswered} (reopened=${counts.reopened}, pending_review=${counts.pendingReview}), replied=${counts.replied}, skipped=${counts.skipped}, automated=${counts.automated}, internal=${counts.internal}`,
   ];
+  for (const w of snapshot.warnings || []) lines.push(`- WARNING: ${w}`);
   if (counts.unanswered > 0) {
     lines.push(`- Unanswered aging: <4h=${aging.under4h}, 4-24h=${aging.h4to24}, 1-3d=${aging.d1to3}, >3d=${aging.over3d} (oldest: ${aging.oldestWaitingHours}h)`);
   }
@@ -674,6 +731,8 @@ export async function main(argv, deps = {}) {
       const classified = classifyThread(thread, {
         ourAddresses: identity.ourAddresses,
         ourDomains: identity.ourDomains,
+        groupAddresses: identity.groupAddresses,
+        intake: args.intake,
         ledgerEntries: ledger.entries,
         nowMs: now(),
       });
@@ -691,12 +750,15 @@ export async function main(argv, deps = {}) {
     const classified = sortClassifiedThreads((listed.threads || []).map((t) => stripMessages(classifyThread(t, {
       ourAddresses: identity.ourAddresses,
       ourDomains: identity.ourDomains,
+      groupAddresses: identity.groupAddresses,
+      intake: args.intake,
       ledgerEntries: ledger.entries,
       nowMs,
     }))));
     const snapshot = summarizeSnapshot(classified, {
       version: 1,
       mailbox: gmail.account,
+      ...(args.intake ? { intake: args.intake } : {}),
       query,
       ourAddresses: [...identity.ourAddresses],
       ourDomains: [...identity.ourDomains],
