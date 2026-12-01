@@ -9,7 +9,7 @@ import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { makeAddress } from '../../../../agent/providers/channel.mjs';
 import { parseDriveLink } from '../../../../agent/providers/drive.mjs';
 import { createDocsClient, renderDocument } from '../../../../agent/providers/workspace-docs.mjs';
-import { createGmailClient, extractEmailAddress, sharedMailboxDraftUrl } from '../../../../agent/providers/workspace-gmail.mjs';
+import { createGmailClient, extractEmailAddress, isGroupDelivery, sharedMailboxDraftUrl } from '../../../../agent/providers/workspace-gmail.mjs';
 import { createSheetsClient, tabRange } from '../../../../agent/providers/workspace-sheets.mjs';
 import { WORK_SCHEMA } from '../../../../agent/work/work-schema.mjs';
 import { validate } from '../../../../agent/work/validate-schema.mjs';
@@ -150,17 +150,64 @@ export async function main(argv, deps = {}) {
     const sheets = deps.sheets || createSheetsClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch });
     const checks = [];
 
-    // 1. Intake mailbox search
+    // 1. Intake mailbox search & inbound group delivery verification
     try {
+      const isSpamTrash = (m) => Array.isArray(m?.labelIds) && (m.labelIds.includes('SPAM') || m.labelIds.includes('TRASH'));
+      const isSentOnly = (m) => Array.isArray(m?.labelIds)
+        && m.labelIds.includes('SENT')
+        && !m.labelIds.includes('INBOX')
+        && !isGroupDelivery(m, [args.intake]);
+
       const search = await gmail.search({ query: `to:${args.intake} newer_than:7d`, limit: 5 });
-      const count = Array.isArray(search?.messages) ? search.messages.length : 0;
-      checks.push({
-        check: 'intake_mailbox',
-        ok: true,
-        detail: count > 0
-          ? `Found ${count} recent message(s) addressed to ${args.intake} in Gmail.`
-          : `Gmail search works for to:${args.intake} (0 messages in the last 7d; verify the Google Group delivers mail to ${gmail.account} if messages are expected).`,
-      });
+      const recentMsgs = Array.isArray(search?.messages) ? search.messages : [];
+      const recentInbound = recentMsgs.filter((m) => !isSentOnly(m) && !isSpamTrash(m)).length;
+
+      if (recentInbound > 0) {
+        checks.push({
+          check: 'intake_mailbox',
+          ok: true,
+          inboundDeliveryVerified: true,
+          detail: `Found ${recentInbound} recent inbound message(s) addressed to ${args.intake} in Gmail.`,
+        });
+      } else {
+        const allSearch = await gmail.search({ query: `to:${args.intake} in:anywhere`, limit: 20 });
+        const allMsgs = Array.isArray(allSearch?.messages) ? allSearch.messages : recentMsgs;
+        const spamTrashCount = allMsgs.filter(isSpamTrash).length;
+        const sentOnlyCount = allMsgs.filter(isSentOnly).length;
+        const inboundCount = allMsgs.filter((m) => !isSentOnly(m) && !isSpamTrash(m)).length;
+
+        if (inboundCount > 0) {
+          checks.push({
+            check: 'intake_mailbox',
+            ok: true,
+            inboundDeliveryVerified: true,
+            detail: `Gmail search works for to:${args.intake} (0 inbound in last 7d; ${inboundCount} older inbound delivery/deliveries verified).`,
+          });
+        } else if (spamTrashCount > 0) {
+          checks.push({
+            check: 'intake_mailbox',
+            ok: true,
+            inboundDeliveryVerified: false,
+            warning: 'spam_or_trash',
+            detail: `Found ${spamTrashCount} message(s) for ${args.intake} in Spam/Trash and 0 in Inbox. Check Gmail Spam filters for ${gmail.account}.`,
+          });
+        } else if (sentOnlyCount > 0) {
+          checks.push({
+            check: 'intake_mailbox',
+            ok: true,
+            inboundDeliveryVerified: false,
+            warning: 'sent_only_no_inbound_group_delivery',
+            detail: `Gmail search works, but all ${sentOnlyCount} message(s) matching to:${args.intake} are outbound SENT copies from ${gmail.account} (0 inbound group deliveries). Add ${gmail.account} to Google Group ${args.intake} with Subscription set to "Each email".`,
+          });
+        } else {
+          checks.push({
+            check: 'intake_mailbox',
+            ok: true,
+            inboundDeliveryVerified: false,
+            detail: `Gmail search works for to:${args.intake} (0 messages found yet; confirm ${gmail.account} is a member of Google Group ${args.intake} with Subscription = "Each email" if external mail is expected).`,
+          });
+        }
+      }
     } catch (err) {
       checks.push({ check: 'intake_mailbox', ok: false, error: err.message });
     }

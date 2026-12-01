@@ -1,7 +1,7 @@
 {
   "id": "support-triage",
   "name": "Support Triage",
-  "version": 5,
+  "version": 6,
   "when_to_use": "Auditing and organizing a support inbox read-only, identifying unanswered vs replied conversations, saving real threaded Gmail Drafts and posting inbox briefings or proposed replies to Google Chat, handling colleague replies in Chat or Gmail Drafts, and sending threaded Gmail replies.",
   "organs": [
     "motor"
