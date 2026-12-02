@@ -126,6 +126,22 @@ describe('generateAck', () => {
     assert.match(user.content, /"Update the sales report"$/);
   });
 
+  it('prefers the fast utility model (with disableThinking) over the gateway when available', async () => {
+    const transformCalls = [];
+    const { notifier, gatewayCalls } = setup({
+      transform: async (text, instruction, opts) => {
+        transformCalls.push({ text, instruction, opts });
+        return 'Checking on that now.';
+      },
+      gateway: gatewayReply('Should not be called.'),
+    });
+    const ack = await notifier.generateAck('Check the latest email', []);
+    assert.equal(ack, 'Checking on that now.');
+    assert.equal(transformCalls.length, 1);
+    assert.equal(transformCalls[0].opts.disableThinking, true);
+    assert.equal(gatewayCalls.length, 0, 'did not burn a cortex gateway call');
+  });
+
   it('falls back to a generic acknowledgment when the gateway fails or answers badly', async () => {
     assert.ok(ACK_FALLBACKS.includes(await setup().notifier.generateAck('hi', [])));
     assert.ok(ACK_FALLBACKS.includes(await setup({ gateway: gatewayReply('x'.repeat(300)) }).notifier.generateAck('hi', [])));

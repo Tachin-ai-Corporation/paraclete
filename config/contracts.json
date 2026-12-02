@@ -225,7 +225,7 @@
       "notification": 0.2
     },
     "context_budgets": {
-      "agent_step": 24000,
+      "agent_step": 40000,
       "cortex_step": 12000,
       "dispatch_success": 12000,
       "dispatch_failure": 12000

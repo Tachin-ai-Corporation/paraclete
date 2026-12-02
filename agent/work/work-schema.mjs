@@ -89,6 +89,8 @@ const SOURCE_META = {
     paused_all_results: { type: 'array', items: { type: 'object', open: true } },
     // The brain: a checkpoint and task pair it wrote once, by key.
     ct_key: { type: 'string' },
+    // Automated/webhook intake producer (yields priority to interactive human messages, gets no ack).
+    automated: { type: 'boolean' },
   },
 };
 

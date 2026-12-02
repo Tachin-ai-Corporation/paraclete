@@ -329,7 +329,7 @@ export function createVertexText(config = {}) {
     if (!text || text.length < 3) return 'Untitled';
     if (type !== 'mission') return summarizeTitle(text);
     const prompt = 'A MISSION is a strategic goal — the top-level objective being accomplished. Title it as the outcome or deliverable. 5-12 words.\nNo quotes, no prefixes, no labels. Just the title.';
-    const result = await callVertex(text.substring(0, 1000), prompt, { maxTokens: 60, temperature: 0.3, disableThinking: true });
+    const result = await callVertex(text.substring(0, 1000), prompt, { maxTokens: 120, temperature: 0.3, disableThinking: true });
     if (result && result.length > 2 && result.length < 120) {
       return result.replace(/^["']|["']$/g, '').replace(/^(Mission|Checkpoint|Task):\s*/i, '').trim();
     }
@@ -438,6 +438,29 @@ export function createVertexText(config = {}) {
 
     if (parsed.assessment && !parsed.goal_check) parsed.goal_check = { assessment: parsed.assessment };
     if (parsed.goal_assessment && !parsed.goal_check) parsed.goal_check = parsed.goal_assessment;
+
+    // Models frequently emit `bin` / `epistemic_bin` instead of `status` (or bare strings) in
+    // `assumptions`. Normalize deterministically so verified claims are never silently coerced to
+    // `assumed` downstream.
+    if (Array.isArray(parsed.assumptions)) {
+      parsed.assumptions = parsed.assumptions
+        .map((entry) => {
+          if (typeof entry === 'string' && entry.trim()) return { claim: entry.trim(), status: 'assumed' };
+          if (!entry || typeof entry !== 'object') return entry;
+          const claim = entry.claim || entry.statement || entry.text || '';
+          const rawStatus = entry.status ?? entry.bin ?? entry.epistemic_bin ?? entry.level ?? '';
+          const normStatus = String(rawStatus).trim().toLowerCase();
+          const status = EPISTEMIC_BINS.includes(normStatus) ? normStatus : entry.status;
+          const note = entry.note ?? entry.evidence ?? entry.reason;
+          return {
+            ...entry,
+            ...(claim ? { claim: String(claim).trim() } : {}),
+            ...(status ? { status } : {}),
+            ...(note !== undefined && entry.note === undefined ? { note: String(note) } : {}),
+          };
+        })
+        .filter((entry) => entry && typeof entry === 'object' && entry.claim);
+    }
 
     return parsed;
   }

@@ -321,6 +321,7 @@ export function buildBrain(runtime, deps = {}) {
       getAccessToken: runtime.getAccessToken, fetch: runtime.fetch, firestoreHost: runtime.firestoreHost, log,
     }),
     settings,
+    isRunnerBusy: () => Boolean(runner.activeMissionId()),
     summarize: (text, instruction, opts) => vertexText.summarize(text, instruction, opts),
     log,
     clock,

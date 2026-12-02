@@ -3,15 +3,19 @@
 // pinned checkpoint spine whose deliverable checkpoint is not complete refuses it too (nothing is
 // reported complete that the work never reached); the answer is composed answer first, with its
 // assumptions in their epistemic bins; and the cerebellum (the organ that verifies) checks the
-// synthesis against the acceptance criteria, with an attack duty at consequential stakes. A FAIL
-// steers to an honest synthesize_with_failure; a pass with a caveat completes with the caveat shown.
-// The missing-evidence re-check belongs to the checkpoint executor and is not repeated here. Called
-// by the decide loop in envelope-runner.mjs.
+// synthesis against the acceptance criteria, with an attack duty at consequential stakes. A
+// substantive FAIL steers to an honest synthesize_with_failure; a missing-evidence FAIL re-verifies
+// once on the complete task outputs so truncation never falsely blocks verified work; a pass with a
+// caveat completes with the caveat shown. Called by the decide loop in envelope-runner.mjs.
 
-import { extractFailSummary, extractPassCaveat, extractVerdict, stakesAtLeast } from '../../../organs/cerebellum/verdict.mjs';
+import {
+  extractFailSummary, extractPassCaveat, extractVerdict, isMissingEvidenceFail, stakesAtLeast,
+} from '../../../organs/cerebellum/verdict.mjs';
+import { expandToolResults, TOOL_RESULTS_COLLECTION } from '../../../context/tool-record.mjs';
 import { finalizeBlockedBySpine } from '../../../work/checkpoint-spine.mjs';
 import { renderCaveatSection } from '../../../work/finalization.mjs';
 import { renderResources } from '../../../work/resource-ledger.mjs';
+import { packToolEvidence } from '../../../work/result-packet.mjs';
 import { smartTruncate } from '../../../providers/vertex-text.mjs';
 import { toStr } from '../../../providers/to-str.mjs';
 
@@ -72,13 +76,60 @@ export function isSynthExempt(envelope, minChars) {
 
 /**
  * The work the checkpoints already verified, as the verifier's established evidence: each passed
- * task's summary, within a budget.
+ * task's summary, sharing the full prior-evidence budget fairly instead of a blind short slice.
  */
+function passedTaskRows(priorResults) {
+  return (priorResults || []).filter((r) => r && r.checkpoint_step && r.success === true && !String(r.checkpoint_step).endsWith('.verify'));
+}
+
 function establishedEvidence(priorResults, budget) {
-  const rows = (priorResults || []).filter((r) => r && r.checkpoint_step && r.success === true && !String(r.checkpoint_step).endsWith('.verify'));
+  const rows = passedTaskRows(priorResults);
   if (rows.length === 0) return '';
-  const text = rows.map((r) => `- ${r.checkpoint_step} (${r.agent}): ${toStr(r.summary || r.result).substring(0, 1500)}`).join('\n');
+  const perRow = Math.max(2000, Math.floor(budget / rows.length));
+  const text = rows.map((r) => {
+    const body = smartTruncate(toStr(r.summary || r.result), perRow);
+    const meta = [
+      r.notePath ? `full transcript: ${r.notePath}` : '',
+      r.ref ? `ref: ${r.ref}` : '',
+    ].filter(Boolean).join(', ');
+    return `- ${r.checkpoint_step} (${r.agent})${meta ? ` [${meta}]` : ''}: ${body}`;
+  }).join('\n');
   return smartTruncate(text, budget);
+}
+
+/**
+ * Loads full task outputs (with stored tool_results/* expanded when available) for a single
+ * missing-evidence re-verification pass so truncated summaries never falsely block verified work.
+ */
+async function completeSynthesisEvidence(priorResults, store, budget) {
+  const rows = passedTaskRows(priorResults);
+  if (rows.length === 0) return '';
+  const readToolResult = typeof store?.firestoreRead === 'function'
+    ? async (ref) => {
+      const s = String(ref || '');
+      if (!s.startsWith(`${TOOL_RESULTS_COLLECTION}/`)) return null;
+      const id = s.slice(TOOL_RESULTS_COLLECTION.length + 1);
+      try {
+        const doc = await store.firestoreRead(TOOL_RESULTS_COLLECTION, id);
+        return doc?.result ? String(doc.result) : null;
+      } catch { return null; }
+    }
+    : null;
+  const share = Math.max(2000, Math.floor(budget / rows.length));
+  const items = await Promise.all(rows.map(async (r) => {
+    let raw = toStr(r.result || r.summary || '');
+    if (r.ref && typeof store?.read === 'function') {
+      try {
+        const doc = await store.read(r.ref);
+        if (doc?.output) raw = toStr(doc.output);
+      } catch { /* fall back to the row already in hand */ }
+    }
+    const expanded = readToolResult
+      ? await expandToolResults(raw, { read: readToolResult, budget: share })
+      : raw;
+    return { step: r.checkpoint_step, agent: r.agent, output: expanded };
+  }));
+  return packToolEvidence(items, budget);
 }
 
 /**
@@ -151,42 +202,79 @@ export async function handleSynthesize(ctx, deps) {
   let caveat = '';
   if (!isSynthExempt(envelope, settings.synthVerifyMinChars)) {
     const stakes = envelope.stakes || 'routine';
-    const established = establishedEvidence(priorResults, settings.verify?.ctxVerifyPrior || 16000);
+    const priorBudget = settings.verify?.ctxVerifyPrior || settings.executor?.ctxVerifyPrior || 16000;
+    const fullBudget = settings.verify?.verifyFullEvidenceMaxChars || 60000;
+    const established = establishedEvidence(priorResults, priorBudget);
     const known = renderResources(envelope.context?.resources, { limit: settings.resourceLedger?.recallLimit ?? 40 });
+    const buildSynthPrompt = (evidenceHeading, evidenceText, extraNotice = '') => [
+      'Verify that this mission synthesis meets the acceptance criteria. It is what the person',
+      'will read: judge whether it claims more than the work established and whether it keeps',
+      'its honest caveats. Apply the verification skill rules, and call',
+      'report_pass or report_fail as soon as you reach your judgment.',
+      ...(extraNotice ? ['', extraNotice] : []),
+      '',
+      '## Acceptance Criteria',
+      envelope.accept_criteria || 'Complete the requested task successfully',
+      '',
+      '## Mission Synthesis',
+      output || '(empty)',
+      ...(evidenceText ? [
+        '',
+        evidenceHeading,
+        evidenceText,
+      ] : []),
+      ...(known ? ['', known] : []),
+      ...(stakesAtLeast(stakes, settings.attackStakesMin) ? [
+        '',
+        `## Attack Duty (stakes: ${stakes})`,
+        'Before any PASS, run three attacks and record them in your checks:',
+        '1. The strongest domain-expert objection.',
+        '2. A flip test: invert the softest input; does the conclusion survive?',
+        '3. A boundary probe: find where the claim stops being true; confirm this case is inside.',
+        'A winning attack is a FAIL with the attack as the recommendation.',
+      ] : []),
+    ].join('\n');
     try {
-      const verification = await callAgent('cerebellum', {
-        instruction: [
-          'Verify that this mission synthesis meets the acceptance criteria. It is what the person',
-          'will read: judge whether it claims more than the work established and whether it keeps',
-          'its honest caveats. Apply the verification skill rules, and call',
-          'report_pass or report_fail as soon as you reach your judgment.',
-          '',
-          '## Acceptance Criteria',
-          envelope.accept_criteria || 'Complete the requested task successfully',
-          '',
-          '## Mission Synthesis',
-          output || '(empty)',
-          ...(established ? [
-            '',
-            '## Previously Established (checkpoints that passed verification)',
-            established,
-          ] : []),
-          ...(known ? ['', known] : []),
-          ...(stakesAtLeast(stakes, settings.attackStakesMin) ? [
-            '',
-            `## Attack Duty (stakes: ${stakes})`,
-            'Before any PASS, run three attacks and record them in your checks:',
-            '1. The strongest domain-expert objection.',
-            '2. A flip test: invert the softest input; does the conclusion survive?',
-            '3. A boundary probe: find where the claim stops being true; confirm this case is inside.',
-            'A winning attack is a FAIL with the attack as the recommendation.',
-          ] : []),
-        ].join('\n'),
+      let verification = await callAgent('cerebellum', {
+        instruction: buildSynthPrompt('## Previously Established (checkpoints that passed verification)', established),
         _missionId: envelope.id,
       });
-      const verdict = extractVerdict(verification?.output);
-      if (verdict === 'FAIL') {
-        const summary = extractFailSummary(verification.output);
+      let verdict = extractVerdict(verification?.output);
+      let summary = verdict === 'FAIL' ? extractFailSummary(verification.output) : '';
+
+      // If synthesis verification failed only because the summary view was truncated, re-check once
+      // on the full task outputs (with stored tool results expanded) rather than blocking verified work.
+      if (verdict === 'FAIL' && isMissingEvidenceFail(summary)) {
+        const complete = await completeSynthesisEvidence(priorResults, store, fullBudget);
+        if (complete) {
+          log('WARN', `[synthesize] synthesis check for ${envelope.id} reported truncated/missing evidence; re-verifying once on complete evidence (${complete.length} chars)`);
+          const re = await callAgent('cerebellum', {
+            instruction: buildSynthPrompt(
+              '## Complete Evidence (untruncated task outputs from checkpoints that passed verification)',
+              complete,
+              'Your previous synthesis verdict failed because the summary view was truncated. The complete task outputs are below. Judge the Mission Synthesis against them.',
+            ),
+            _missionId: envelope.id,
+          });
+          const reVerdict = extractVerdict(re?.output);
+          if (reVerdict) {
+            verification = re;
+            verdict = reVerdict;
+            summary = reVerdict === 'FAIL' ? extractFailSummary(re.output) : '';
+          } else {
+            verdict = null;
+          }
+        }
+      }
+
+      if (verdict === 'FAIL' && isMissingEvidenceFail(summary)) {
+        // Still unable to see the transcript after passing checkpoints: do not turn verified work
+        // into a blocked loop — surface an honest caveat and flag for review instead.
+        log('WARN', `[synthesize] synthesis check for ${envelope.id} remained inconclusive on evidence visibility after complete re-check; completing with review flag`);
+        envelope.needs_review = true;
+        envelope.review_reason = 'Final synthesis verification could not confirm every detail from the transcript after checkpoints passed';
+        caveat = 'Checkpoints passed verification, though final synthesis verification could not independently confirm every detail from the truncated transcript.';
+      } else if (verdict === 'FAIL') {
         log('WARN', `[synthesize] the cerebellum failed the synthesis of ${envelope.id}: ${summary}`);
         // The work already cleared its checkpoints, so a FAIL here is about the answer (an
         // over-claim, a missing caveat), not the work: steer to an honest synthesize_with_failure,
@@ -200,8 +288,7 @@ export async function handleSynthesize(ctx, deps) {
             result: `[VERIFICATION FAILED] ${summary}\n[SYSTEM] The work reached its checkpoints: this is a defect in the ANSWER, not the work. Do NOT redo the work. Correct any over-claim, keep the honest caveat, and return "synthesize_with_failure" stating plainly what was and was not achieved.`,
           }],
         };
-      }
-      if (verdict === null) {
+      } else if (verdict === null) {
         log('WARN', `[synthesize] the cerebellum rendered no verdict on ${envelope.id}`);
         envelope.needs_review = true;
         envelope.review_reason = 'The verifier did not render a verdict on the synthesis';

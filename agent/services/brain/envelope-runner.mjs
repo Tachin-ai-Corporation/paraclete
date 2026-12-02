@@ -56,8 +56,26 @@ function asPriorResults(results) {
   return (results || []).map((r) => ({
     agent: r.agent, task: r.task, result: r.result, summary: r.summary, ref: r.ref, success: r.success,
     durationMs: r.durationMs, checkpoint_step: r.step,
+    ...(r.notePath ? { notePath: r.notePath } : {}),
     ...(r.inconclusive ? { inconclusive: true } : {}), ...(r.timedOut ? { timedOut: true } : {}),
   }));
+}
+
+/**
+ * Whether a queued mission came from a scheduled responsibility or automated/system trigger rather
+ * than a live human waiting in Chat or the dashboard. Interactive work is picked before background
+ * bursts, preserving FIFO order within each tier.
+ *
+ * @param {object} env
+ * @returns {boolean}
+ */
+export function isBackgroundMission(env) {
+  if (!env || typeof env !== 'object') return false;
+  if (['system', 'scheduler', 'brain'].includes(env.source_channel)) return true;
+  const meta = env.source_meta || {};
+  if (meta.responsibility_id || meta.automated === true) return true;
+  const sender = String(meta.sender || '').trim();
+  return /(?:^|-)system$/i.test(sender);
 }
 
 /**
@@ -114,7 +132,10 @@ export function createEnvelopeRunner(deps) {
       { field: 'status', op: 'EQUAL', value: { stringValue: 'queued' } },
       { field: 'type', op: 'EQUAL', value: { stringValue: 'M' } },
     ], { noOrderBy: true, limit: 50 });
-    const waiting = queued.filter(ready).sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    const waiting = queued.filter(ready).sort((a, b) => (
+      (Number(isBackgroundMission(a)) - Number(isBackgroundMission(b)))
+      || String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    ));
     for (const env of waiting) {
       if (!projects || await projects.checkDependencies(env)) return env;
     }
@@ -164,7 +185,8 @@ export function createEnvelopeRunner(deps) {
       const mem = env.memory_context?.recalled
         ? env.memory_context
         : await memory.recall(env.instruction, { resources: env.context?.resources, contextSummary: toStr(env.context_summary).substring(0, 500) });
-      if (artifacts) await artifacts.initWorkspace(env.id, { projectId: env.project_id, envelope: env });
+      const isRoutineLookup = env.intent === 'lookup' && (env.stakes || 'routine') === 'routine';
+      if (artifacts) await artifacts.initWorkspace(env.id, { projectId: isRoutineLookup ? null : env.project_id, envelope: env });
 
       if (await cancelIfRequested(env)) return true;
       if (env.source_meta?.paused_approval_id) await resumeAfterApproval(env, mem);
@@ -388,19 +410,32 @@ export function createEnvelopeRunner(deps) {
       env._accumulated_context = acc.text;
 
       // ---- The Brief: the prefrontal analyzes the work once, on the first iteration ----
+      // A routine read-only lookup (`intent: 'lookup'`) skips the prefrontal analyze round-trip
+      // and starts with a deterministic 1-part reversible Brief so the cortex dispatches directly.
       let brief = env._brief || null;
       if (!brief && iteration === 1) {
-        const project = env.project_id ? projects?.get(env.project_id) : null;
-        const req = analyzeRequest({
-          envelope: env, memory: mem, priorResults, project,
-          processes: processes?.getAllProcesses() || {}, capabilityMap: deps.capabilityMap(), requester,
-        });
-        const analyzed = await gateway.askJson({ organ: 'prefrontal', mode: 'analyze', system: req.system, user: req.user, enforceSchema, missionId: env.id });
-        if (analyzed && !analyzed.error && Array.isArray(analyzed.parts)) {
-          const { usage: _u, durationMs: _d, _session: _s, _coercedDecision: _c, ...clean } = analyzed;
-          brief = clean;
+        if (env.intent === 'lookup' && (env.stakes || 'routine') === 'routine') {
+          brief = {
+            objective: toStr(env.instruction),
+            parts: [{ id: 'p1', summary: toStr(env.instruction), risk: 'none', load_bearing: false }],
+            process_match: null,
+            premise: 'sound',
+          };
           env._brief = brief;
-          log('INFO', `Brief: ${brief.parts.length} parts, process_match=${brief.process_match || 'none'}`);
+          log('INFO', 'Brief: 1 parts (lookup fast-path), process_match=none');
+        } else {
+          const project = env.project_id ? projects?.get(env.project_id) : null;
+          const req = analyzeRequest({
+            envelope: env, memory: mem, priorResults, project,
+            processes: processes?.getAllProcesses() || {}, capabilityMap: deps.capabilityMap(), requester,
+          });
+          const analyzed = await gateway.askJson({ organ: 'prefrontal', mode: 'analyze', system: req.system, user: req.user, enforceSchema, missionId: env.id });
+          if (analyzed && !analyzed.error && Array.isArray(analyzed.parts)) {
+            const { usage: _u, durationMs: _d, _session: _s, _coercedDecision: _c, ...clean } = analyzed;
+            brief = clean;
+            env._brief = brief;
+            log('INFO', `Brief: ${brief.parts.length} parts, process_match=${brief.process_match || 'none'}`);
+          }
         }
       }
 

@@ -346,6 +346,7 @@ export async function handleCheckpointPlan(ctx, deps) {
     result: r.result,
     summary: r.summary,
     ref: r.ref,
+    ...(r.notePath ? { notePath: r.notePath } : {}),
     bytes: r.bytes,
     shape: r.shape,
     success: r.success,

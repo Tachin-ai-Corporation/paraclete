@@ -147,4 +147,53 @@ describe('handleSynthesize', () => {
     assert.equal(calls.cerebellum.length, 0);
     assert.equal(calls.completions[0].output, 'Hi!');
   });
+
+  it('passes summaries longer than 1500 chars untruncated with their step transcript path and ref', async () => {
+    const { deps, calls } = mockDeps();
+    const tailMarker = 'TRAILING-RESULT-ZERO-MATCHES-CONFIRMED';
+    const longSummary = `${'search query line\n'.repeat(120)}${tailMarker}`;
+    assert.ok(longSummary.length > 2000);
+    await handleSynthesize(ctx(envelope(), { synthesis: 'No matching email found.' }, [
+      { agent: 'motor', checkpoint_step: '1.1', success: true, summary: longSummary, ref: 'w-task-1', notePath: '/tmp/missions/m-1/steps/1.1-search.md' },
+    ]), deps);
+    const instruction = calls.cerebellum[0].instruction;
+    assert.match(instruction, new RegExp(tailMarker), 'trailing findings survive into synthesis verification');
+    assert.match(instruction, /full transcript: \/tmp\/missions\/m-1\/steps\/1\.1-search\.md/);
+    assert.match(instruction, /ref: w-task-1/);
+  });
+
+  it('re-verifies once on complete task outputs when synthesis fails for truncated/missing evidence', async () => {
+    let attempt = 0;
+    const { deps, calls } = mockDeps({
+      cerebellum: () => {
+        attempt += 1;
+        return attempt === 1
+          ? verdict(false, { reasoning: 'The content for step 1.1 is not fully visible in the provided transcript because the combined outputs were truncated.' })
+          : verdict(true);
+      },
+    });
+    deps.store.read = async (ref) => (ref === 'w-task-1' ? { output: 'Full output confirming COMPLETE-EVIDENCE-TOKEN.' } : null);
+    const res = await handleSynthesize(ctx(envelope(), { synthesis: 'Confirmed all results.' }, [
+      { agent: 'motor', checkpoint_step: '1.1', success: true, summary: 'short summary', ref: 'w-task-1' },
+    ]), deps);
+    assert.deepEqual(res, { exit: true });
+    assert.equal(calls.cerebellum.length, 2, 're-checked once on complete evidence');
+    assert.match(calls.cerebellum[1].instruction, /COMPLETE-EVIDENCE-TOKEN/);
+    assert.equal(calls.completions[0].status, 'complete');
+  });
+
+  it('completes with a review flag and caveat instead of blocking when complete re-check still reports truncated visibility', async () => {
+    const { deps, calls } = mockDeps({
+      cerebellum: () => verdict(false, { reasoning: 'The content for step 1.1 is not fully visible in the provided transcript because the combined outputs were truncated.' }),
+    });
+    deps.store.read = async () => ({ output: 'Full output text.' });
+    const env = envelope();
+    const res = await handleSynthesize(ctx(env, { synthesis: 'Confirmed all results.' }, [
+      { agent: 'motor', checkpoint_step: '1.1', success: true, summary: 'short summary', ref: 'w-task-1' },
+    ]), deps);
+    assert.deepEqual(res, { exit: true });
+    assert.equal(calls.completions[0].status, 'complete');
+    assert.equal(env.needs_review, true);
+    assert.match(calls.completions[0].output, /Checkpoints passed verification/);
+  });
 });
