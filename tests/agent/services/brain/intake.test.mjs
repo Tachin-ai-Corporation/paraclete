@@ -188,3 +188,18 @@ test('the agent\'s own intakes get no acknowledgment', async () => {
     await t.stop();
   }
 });
+
+test('automated system senders get no acknowledgment and yield priority to interactive human intakes', async () => {
+  const t = await setup({ classify: { classification: 'new_mission', reasoning: 'r', instruction: 'handle item' } });
+  try {
+    await writeIntake(db, { id: 'i-dashboard-sys1', text: 'automated event', sender: 'webhook-system', at: '2026-10-17T12:00:00.000Z' });
+    await writeIntake(db, { id: 'i-dashboard-human1', text: 'human question', sender: 'person@example.com', at: '2026-10-17T12:01:00.000Z' });
+    assert.equal(await t.intake.poll(), 2);
+    assert.deepEqual(t.calls.handlers.map((h) => h[1][0].id), ['i-dashboard-human1', 'i-dashboard-sys1'], 'human intake classified first');
+    assert.equal(t.calls.handlers[0][1][2].ackText, 'On it.');
+    assert.equal(t.calls.handlers[1][1][2].ackText, null, 'automated sender receives no conversational ack');
+    assert.equal(t.calls.acks, 1);
+  } finally {
+    await t.stop();
+  }
+});

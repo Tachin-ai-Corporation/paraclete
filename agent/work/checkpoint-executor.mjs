@@ -417,15 +417,18 @@ export function createCheckpointExecutor(deps = {}) {
   // motor can read back, not project artifacts. The tree's git excludes keep missions/ out of every
   // commit, so these never land in the project and reappear in a later mission's tree.
   function writeStepNote(envelope, cpNum, taskNum, title, result) {
-    if (typeof missionDir !== 'function' || !result.success || !result.output || result.output.length <= 200) return;
+    if (typeof missionDir !== 'function' || !result.success || !result.output || result.output.length <= 200) return null;
     try {
       const slug = String(title || `task-${cpNum}-${taskNum}`).toLowerCase()
         .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
       const dir = join(missionDir(envelope.id), 'missions', envelope.id, 'steps');
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${cpNum}.${taskNum}-${slug}.md`), result.output);
+      const notePath = join(dir, `${cpNum}.${taskNum}-${slug}.md`);
+      writeFileSync(notePath, result.output);
+      return notePath;
     } catch (e) {
       log('DEBUG', `[checkpoint-executor] step note not written: ${e.message}`);
+      return null;
     }
   }
 
@@ -501,7 +504,7 @@ export function createCheckpointExecutor(deps = {}) {
       { actor: t.organ, event: ok ? {} : { error } });
 
     captureResources(envelope, tEnv.output, step);
-    writeStepNote(envelope, cpNum, taskNum, tEnv.title, result);
+    const notePath = writeStepNote(envelope, cpNum, taskNum, tEnv.title, result);
 
     const row = {
       step,
@@ -514,6 +517,7 @@ export function createCheckpointExecutor(deps = {}) {
         : `[FAILED] ${error}\n\n[AGENT OUTPUT]\n${smartTruncate(result.output || '(no output)', s.ctxDispatchFailure)}`,
       success: ok,
       durationMs: result.durationMs || 0,
+      ...(notePath ? { notePath } : {}),
       // A timeout's outcome is unknown, not failed: finalization does not count it as failed work.
       ...(!ok && result.timedOut ? { timedOut: true } : {}),
     };
@@ -703,7 +707,10 @@ export function createCheckpointExecutor(deps = {}) {
         fullOutputs,
         priorRows: allResults,
         stakes: envelope.stakes || 'routine',
-        loadBearing: (envelope._brief?.parts || []).some((part) => part && part.load_bearing),
+        // Read-only (risk: 'none') single-part lookups should not override attack_duty_stakes_min
+        // simply because the sole part is marked load_bearing. Only mutating or destructive
+        // load-bearing parts elevate a routine checkpoint into a separate adversarial attack turn.
+        loadBearing: (envelope._brief?.parts || []).some((part) => part && part.load_bearing && part.risk !== 'none'),
         readToolResult,
         log,
       });

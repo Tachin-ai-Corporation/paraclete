@@ -273,26 +273,47 @@ export function createNotifier(deps) {
         `\nYour personality:\n${identity || 'Helpful and professional.'}`,
       ].filter(Boolean).join('\n');
 
-      const { url, token, route } = getGatewayConfig();
-      const resp = await fetchImpl(url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: route,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: `${BRAIN_MARKER}\nAcknowledge this message briefly:\n"${ackMessage.substring(0, 300)}"` },
-          ],
-          max_tokens: 60,
-          temperature: 0.9,
-        }),
-        signal: AbortSignal.timeout(ACK_TIMEOUT_MS),
-      });
+      const userPrompt = `${BRAIN_MARKER}\nAcknowledge this message briefly:\n"${ackMessage.substring(0, 300)}"`;
 
-      if (resp.ok) {
-        const data = await resp.json();
-        const content = data.choices?.[0]?.message?.content?.trim();
-        if (content && content.length > 2 && content.length < 200) return content;
+      // Prefer the fast utility model (non-thinking) for one-sentence receipts so thinking models
+      // on the cortex tier never burn tokens or starve a short max_tokens cap.
+      if (typeof vertexText?.transform === 'function') {
+        try {
+          const fast = await vertexText.transform(userPrompt, systemPrompt, {
+            maxTokens: 120,
+            temperature: 0.7,
+            disableThinking: true,
+            timeoutMs: ACK_TIMEOUT_MS,
+          });
+          const cleaned = typeof fast === 'string' ? fast.trim() : '';
+          if (cleaned.length > 2 && cleaned.length < 200) return cleaned;
+        } catch (e) {
+          log('DEBUG', `utility ACK generation failed (trying gateway): ${e.message}`);
+        }
+      }
+
+      if (typeof getGatewayConfig === 'function') {
+        const { url, token, route } = getGatewayConfig();
+        const resp = await fetchImpl(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: route,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            max_tokens: 256,
+            temperature: 0.9,
+          }),
+          signal: AbortSignal.timeout(ACK_TIMEOUT_MS),
+        });
+
+        if (resp.ok) {
+          const data = await resp.json();
+          const content = data.choices?.[0]?.message?.content?.trim();
+          if (content && content.length > 2 && content.length < 200) return content;
+        }
       }
     } catch (e) {
       log('DEBUG', `ACK generation failed (using fallback): ${e.message}`);

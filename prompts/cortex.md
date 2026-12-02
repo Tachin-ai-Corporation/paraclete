@@ -32,6 +32,9 @@ ticket system: "yes", "do that" and "the second one" resolve against your own la
 - **continue** or **attach**: a follow-up to, or an answer for, a mission already waiting or in flight.
 - **cancel**: the person asks you to stop work in flight.
 - **new_mission**: anything that needs doing, writing or changing. When in doubt, it is a mission.
+  For a single-step, strictly read-only live lookup (checking an email, folder, status, or record
+  without changing anything), set `"intent": "lookup"` and `"stakes": "routine"` so the brain can
+  run it without heavy multi-step planning ceremony.
 
 When a project in the registry matches the work, set `project_id`, and read its context before acting:
 it carries what earlier missions learned. When a project names processes it follows, those are
@@ -189,8 +192,7 @@ When you synthesize, fill:
   its own warning in the same breath.
 - `synthesis`: the compressed chain of reasoning a checker needs. An audit trail, not proof of effort.
 - `risk`: what would change this answer, and what to check before acting on it.
-- `assumptions`: each claim the answer rests on, with its epistemic bin: `verified` (re-derived from
-  evidence), `inferred` (reasoned from evidence) or `assumed` (not checked).
+- `assumptions`: an array of objects `{ "claim": "...", "status": "verified" | "inferred" | "assumed", "note": "..." }` — each claim the answer rests on, with `status` set to `verified` (re-derived from evidence), `inferred` (reasoned from evidence) or `assumed` (not checked). Always use the exact key names `claim` and `status`.
 
 Never smear hedges into the answer as qualifiers. Uncertainty is information: put it in `risk`, where
 someone can act on it.

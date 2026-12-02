@@ -115,6 +115,27 @@ describe('enforceSchema: field aliases', () => {
     const raw = JSON.stringify({ action: 'checkpoint_plan', plan: { checkpoints: PLAN } });
     assert.deepEqual((await client(fakeVertex()).enforceSchema(raw, 'decide')).checkpoints, PLAN);
   });
+
+  it('normalizes drifted assumptions keys (bin / epistemic_bin / bare strings) deterministically', async () => {
+    const vertex = fakeVertex();
+    const raw = JSON.stringify({
+      action: 'synthesize',
+      answer: 'Not found.',
+      synthesis: 'Checked all folders.',
+      assumptions: [
+        { claim: 'Mailbox is reachable', bin: 'Verified', evidence: 'Recent emails present' },
+        { statement: 'No matches in Trash', epistemic_bin: 'inferred' },
+        'Upstream forwarding not inspected',
+      ],
+    });
+    const out = await client(vertex).enforceSchema(raw, 'decide');
+    assert.equal(vertex.calls.length, 0, 'resolved deterministically without coercion call');
+    assert.deepEqual(out.assumptions.map((a) => [a.claim, a.status, a.note]), [
+      ['Mailbox is reachable', 'verified', 'Recent emails present'],
+      ['No matches in Trash', 'inferred', undefined],
+      ['Upstream forwarding not inspected', 'assumed', undefined],
+    ]);
+  });
 });
 
 describe('enforceSchema: coercion', () => {

@@ -19,6 +19,23 @@ export const MAX_INTAKE_ATTEMPTS = 3;
 const READ_TIMEOUT_MS = 10_000;
 /** Sources that are the agent's own, which get no acknowledgment. */
 const OWN_SOURCES = new Set(['brain', 'system', 'scheduler']);
+
+/**
+ * Whether an intake came from an automated/system producer rather than a live human waiting on a
+ * reply. Automated intakes do not receive conversational acknowledgments and yield priority to
+ * interactive human messages.
+ *
+ * @param {object} intake
+ * @returns {boolean}
+ */
+export function isAutomatedIntake(intake) {
+  if (!intake || typeof intake !== 'object') return false;
+  if (OWN_SOURCES.has(intake.source)) return true;
+  const meta = intake.source_meta || {};
+  if (meta.automated === true) return true;
+  const sender = String(meta.sender || '').trim();
+  return /(?:^|-)system$/i.test(sender);
+}
 const ACTIVE_STATUSES = ['active', 'queued', 'waiting', 'needs_input', 'blocked', 'awaiting_approval'];
 /** What each read a respond may ask for does. Only reads of the agent's own work exist. */
 export const RESPOND_READS = Object.freeze({
@@ -197,7 +214,7 @@ export function createIntake(deps) {
     const missionBound = ['new_mission', 'attach', 'continue'].includes(classification);
     const classifierText = [decision.instruction || '', decision.context_summary || ''].filter(Boolean).join(' ');
     const needsEnrichedRecall = missionBound && cueTokens(classifierText).some((t) => !ambientTokens.has(t));
-    const needsAck = !OWN_SOURCES.has(intake.source) && missionBound;
+    const needsAck = !isAutomatedIntake(intake) && missionBound;
 
     let [enriched, ackText] = await Promise.all([
       needsEnrichedRecall
@@ -262,7 +279,7 @@ export function createIntake(deps) {
         log('WARN', `respond failed (${e.message}); making it a mission`);
       }
       classification = 'new_mission';
-      if (!ackText && !OWN_SOURCES.has(intake.source)) ackText = await notifier.generateAck(intake.text || '', active, recent);
+      if (!ackText && !isAutomatedIntake(intake)) ackText = await notifier.generateAck(intake.text || '', active, recent);
       opts.ackText = ackText;
     }
 
@@ -277,9 +294,16 @@ export function createIntake(deps) {
    * @returns {Promise<number>} how many intakes were handled
    */
   async function poll() {
-    const items = await pending();
+    const rawItems = await pending();
+    // Interactive human messages always classify ahead of automated/system webhook bursts.
+    const items = [...rawItems].sort((a, b) => Number(isAutomatedIntake(a)) - Number(isAutomatedIntake(b)));
+    const runnerBusy = typeof deps.isRunnerBusy === 'function' && deps.isRunnerBusy();
     let handled = 0;
+    let automatedHandled = 0;
     for (const intake of items) {
+      // While the runner is actively executing a mission, classify at most one automated intake
+      // per poll pass so background webhook bursts do not compete for Vertex AI concurrency.
+      if (runnerBusy && isAutomatedIntake(intake) && automatedHandled >= 1) continue;
       try {
         try {
           await ledgerInboundTurn(intake);
@@ -288,6 +312,7 @@ export function createIntake(deps) {
         }
         await process(intake);
         handled += 1;
+        if (isAutomatedIntake(intake)) automatedHandled += 1;
       } catch (e) {
         log('ERROR', `intake ${intake.id} failed: ${e.message}`);
         await retryOrFail(intake, e.message);

@@ -27,7 +27,7 @@
 
 import { toStr } from '../../providers/to-str.mjs';
 import { smartTruncate } from '../../providers/vertex-text.mjs';
-import { storedResultRefs, expandToolResults } from '../../context/tool-record.mjs';
+import { storedResultRefs, expandToolResults, lastToolLog } from '../../context/tool-record.mjs';
 import {
   extractVerdict, extractFailSummary, extractFailRecommendation, extractPassCaveat,
   isMissingEvidenceFail, stakesAtLeast,
@@ -234,7 +234,12 @@ export async function verifyMilestone(p) {
     return Boolean(row) && toStr(row.result).length < toStr(o.output).length;
   });
   const clipped = compact.length > (reducedUsed ? REDUCED_EVIDENCE_CHARS : evidenceBudget);
-  const digested = storedResultRefs(complete).length > 0;
+  const storedRefs = storedResultRefs(complete);
+  const firstToolLog = lastToolLog(answer.output);
+  // If the first cerebellum pass already read every stored tool_results/* ref itself via readFile,
+  // re-running a second pass solely for `digested` repeats work the verifier already completed.
+  const unreadRefs = storedRefs.filter((ref) => !firstToolLog.includes(ref));
+  const digested = unreadRefs.length > 0;
   const partialView = rowCut || clipped || digested;
   const missingEvidence = verdict === 'FAIL' && isMissingEvidenceFail(extractFailSummary(answer.output));
   let reverified = false;

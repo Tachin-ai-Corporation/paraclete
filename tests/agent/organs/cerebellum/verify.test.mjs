@@ -243,6 +243,26 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
     assert.deepEqual(reads, [REF]);
     assert.match(v.prompts[1].instruction, /FULL-STORED-RESULT/);
   });
+
+  it('skips the digested re-check when the first cerebellum pass already read every stored tool_results ref itself', async () => {
+    const stored = `FULL-STORED-RESULT ${'r'.repeat(200)}`;
+    const out = `Read the sheet back.${toolLog(`[TOOL] runCommand({"command":"sheet-read"}) → [digest of ${stored.length} chars — full result: ${REF}]\na short digest of the sheet`)}`;
+    const passAfterRead = {
+      success: true,
+      output: `Judged.${toolLog(
+        `[TOOL] readFile({"path":"${REF}"}) → ${stored}`,
+        `[TOOL] report_pass(${JSON.stringify({ reasoning: 'verified directly', checks: [{ criterion: 'c', pass: true, evidence: 'read stored file' }] })}) → {"verdict":"PASS"}`,
+      )}`,
+    };
+    const v = verifier([passAfterRead]);
+    const r = await verifyMilestone(base(v.callAgent, {
+      rows: [{ step: '1.1', agent: 'motor', result: out, success: true }],
+      fullOutputs: [{ step: '1.1', agent: 'motor', output: out }],
+      readToolResult: async () => stored,
+    }));
+    assert.equal(r.verdict, 'met');
+    assert.deepEqual(r.trail, ['first:PASS']);
+  });
 });
 
 // The defect fixed while porting: a checkpoint could pass with an inconclusive adversarial check.

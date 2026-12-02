@@ -212,7 +212,7 @@ describe('POST /v1/chat/completions', () => {
     });
     const [req] = google.requests;
     assert.match(req.contents[0].parts[0].text, /^\[BRAIN-ORCHESTRATED\]\nAcknowledge this message briefly:\n"Update the sales report"$/);
-    assert.equal(req.config.maxOutputTokens, 60);
+    assert.equal(req.config.maxOutputTokens, 256);
     assert.equal(req.config.temperature, 0.9);
   });
 

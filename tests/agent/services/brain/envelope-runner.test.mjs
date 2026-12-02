@@ -322,3 +322,52 @@ test('the motor\'s tool record survives into the next decision as a packet with 
     await t.stop();
   }
 });
+
+test('interactive human queued missions run ahead of older background/automated missions', async () => {
+  const t = await startBrain();
+  try {
+    await t.brain.init();
+    await t.db.write(`${COLLECTIONS.work}/w-bg-1`, missionDoc('w-bg-1', 'queued', {
+      created_at: '2026-10-17T09:00:00.000Z',
+      source_meta: { sender: 'webhook-system', address: { channel: 'dashboard', thread: 'bg-1' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-bg-2`, missionDoc('w-bg-2', 'queued', {
+      created_at: '2026-10-17T09:05:00.000Z',
+      source_meta: { responsibility_id: 'r-daily', sender: 'scheduler' },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-human`, missionDoc('w-human', 'queued', {
+      created_at: '2026-10-17T11:00:00.000Z',
+      source_channel: 'gchat',
+      source_meta: { sender: 'person@example.com', address: { channel: 'gchat', space: 'spaces/A' } },
+    }));
+    const ran = await drainRunner(t.brain, 3);
+    assert.deepEqual(ran, ['w-human', 'w-bg-1', 'w-bg-2']);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('a routine read-only lookup (intent: lookup) skips prefrontal analyze and dispatches directly', async () => {
+  const t = await startBrain({
+    respond: organScript({
+      decisions: [{
+        action: 'checkpoint_plan',
+        checkpoints: [{ instruction: 'Check inbox', accept_criteria: 'Checked', tasks: [{ agent: 'motor', task: 'Search inbox' }] }],
+      }],
+    }),
+  });
+  try {
+    await t.brain.init();
+    await t.db.write(`${COLLECTIONS.work}/w-lookup`, missionDoc('w-lookup', 'queued', {
+      intent: 'lookup',
+      stakes: 'routine',
+      instruction: 'Check whether an email with subject X is visible',
+    }));
+    await drainRunner(t.brain, 1);
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-lookup`)).status, 'complete');
+    assert.equal(t.gateway.of('prefrontal').length, 0, 'prefrontal analyze skipped for routine lookup');
+    assert.equal(t.gateway.of('motor').length, 1);
+  } finally {
+    await t.stop();
+  }
+});
