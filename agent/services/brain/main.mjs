@@ -50,8 +50,8 @@ import { createIntake } from './intake.mjs';
 import { createWaits } from './waits.mjs';
 import { createResponsibilities } from './responsibilities.mjs';
 
-/** The approvals poller acts on every Nth intake pass (about every 15 seconds at a 3 second poll). */
-const APPROVALS_EVERY = 5;
+/** The approvals poller acts on every intake pass (~3s) so dashboard decisions take effect immediately. */
+const APPROVALS_EVERY = 1;
 /** How often the admin's effort setting is read again. */
 const EFFORT_REFRESH_MS = 60_000;
 

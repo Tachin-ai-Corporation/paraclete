@@ -22,11 +22,11 @@
 // chat reply to the waiting mission (agent/services/brain/intake-handlers.mjs). Deciding approvals is
 // approvals.mjs.
 
-import { StoreUnavailable } from '../../../agent/storage/firestore.mjs';
+import { firestoreEncode, StoreConflict, StoreUnavailable } from '../../../agent/storage/firestore.mjs';
 import { SUBCOLLECTIONS } from '../../../agent/storage/collections.mjs';
-import { ENVELOPE_STATUSES, PAUSED_STATUSES, TERMINAL_STATUSES } from '../../../agent/work/work-transitions.mjs';
+import { applyTransition, ENVELOPE_STATUSES, PAUSED_STATUSES, TERMINAL_STATUSES } from '../../../agent/work/work-transitions.mjs';
 import { HttpError } from './errors.mjs';
-import { approvalsForMission, checkDocId } from './approvals.mjs';
+import { approvalsForMission, checkDocId, normalizeReason } from './approvals.mjs';
 
 /** Statuses an envelope has not finished in. */
 const OPEN_STATUSES = ENVELOPE_STATUSES.filter((status) => !TERMINAL_STATUSES.includes(status));
@@ -49,6 +49,7 @@ const ARCHIVED_OUTCOMES = Object.freeze({
   delivered: 'complete',
   delivered_no_memory: 'complete',
   stale_failed: 'failed',
+  rejected: 'rejected',
   cancelled: 'cancelled',
   timed_out: 'timed_out',
   unanswered: 'unanswered',
@@ -584,4 +585,95 @@ export async function getWork(runtime, id) {
     history_truncated: history.truncated,
     waiting: waitingOf(env, approvals),
   };
+}
+
+/**
+ * Cancels an open or paused mission from the dashboard, also closing any non-terminal direct
+ * children (e.g. paused checkpoints) and pending approvals waiting on that mission.
+ *
+ * @param {object} runtime
+ * @param {object} o
+ * @param {string} o.id
+ * @param {{email: string}} o.user
+ * @param {string} [o.reason]
+ * @param {Date}   [o.now]
+ * @returns {Promise<{ok: true, id: string, status: 'cancelled', cancelled_at: string, cancelled_reason: string}>}
+ */
+export async function cancelWork(runtime, { id, user, reason, now = new Date() }) {
+  const workId = checkDocId(id, 'work id');
+  const col = runtime.collections.work;
+  const path = `${col}/${workId}`;
+  const read = await guarded(runtime, `work: read ${workId}`, () => runtime.db.readDoc(path));
+  if (!read) throw new HttpError(404, 'there is no such work');
+  const env = { ...read.data, id: workId };
+  if (env.type !== 'M') throw new HttpError(400, 'only a mission can be cancelled here');
+  if (TERMINAL_STATUSES.includes(env.status)) {
+    throw new HttpError(409, `this mission already ended (${env.status})`);
+  }
+
+  const at = now.toISOString();
+  const by = user?.email || 'dashboard';
+  const why = normalizeReason(reason) || `Cancelled by ${by}`;
+  const step = applyTransition(env, { to: 'cancelled', at, cancelled_reason: why });
+  if (!step.ok) throw new HttpError(409, `cannot cancel this mission: ${step.reason}`);
+
+  const patch = {
+    status: 'cancelled',
+    cancelled_at: step.envelope.cancelled_at || at,
+    cancelled_reason: why,
+    completed_at: step.envelope.completed_at || at,
+    updated_at: at,
+    delivery_status: 'internal',
+  };
+  try {
+    await guarded(runtime, `work: cancel ${workId}`, () => runtime.db.patch(path, Object.keys(patch), firestoreEncode(patch), {
+      strict: true, precondition: { updateTime: read.updateTime },
+    }));
+  } catch (err) {
+    if (!(err instanceof StoreConflict)) throw err;
+    const after = await guarded(runtime, `work: read back ${workId}`, () => runtime.db.read(path, { strict: true }));
+    throw new HttpError(409, `this mission changed while you were cancelling it: it is now ${after?.status || 'gone'}`);
+  }
+
+  // Best-effort: record history, cancel any open child checkpoints/tasks, and close pending approvals.
+  await runtime.db.write(`${path}/${SUBCOLLECTIONS.workHistory}/${now.getTime()}`, {
+    seq: now.getTime(),
+    timestamp: at,
+    prev_status: env.status,
+    new_status: 'cancelled',
+    agent: by,
+    detail: why,
+  }).catch(() => {});
+
+  const children = await childrenOf(runtime, [workId]).catch(() => []);
+  for (const child of children) {
+    if (!child?.id || TERMINAL_STATUSES.includes(child.status)) continue;
+    const childPatch = {
+      status: 'cancelled',
+      cancelled_at: at,
+      cancelled_reason: `Parent mission ${workId} cancelled by ${by}`,
+      completed_at: at,
+      updated_at: at,
+    };
+    await runtime.db.patch(`${col}/${child.id}`, Object.keys(childPatch), firestoreEncode(childPatch)).catch(() => {});
+  }
+
+  const pendingApprovals = await runtime.db.query('', runtime.collections.approvals, [
+    { field: 'envelopeId', op: 'EQUAL', value: { stringValue: workId } },
+    { field: 'status', op: 'EQUAL', value: { stringValue: 'pending' } },
+  ], { noOrderBy: true, limit: 50 }).catch(() => []);
+  for (const apr of pendingApprovals || []) {
+    if (!apr?.id) continue;
+    const aprPatch = {
+      status: 'rejected',
+      resolvedBy: by,
+      resolvedAt: at,
+      reason: `Mission cancelled by ${by}`,
+      _processed: true,
+    };
+    await runtime.db.patch(`${runtime.collections.approvals}/${apr.id}`, Object.keys(aprPatch), firestoreEncode(aprPatch)).catch(() => {});
+  }
+
+  runtime.log('INFO', `work ${workId} cancelled by ${by} (was ${env.status})`);
+  return { ok: true, id: workId, status: 'cancelled', cancelled_at: patch.cancelled_at, cancelled_reason: why };
 }

@@ -8,6 +8,7 @@
 // after it ended.
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/client/api.js';
 import { usePoll } from '@/lib/client/use-poll.js';
 import { formatDate, timeAgo } from '@/lib/client/format.js';
 import { AsyncState } from '@/components/ui/AsyncState.jsx';
@@ -206,11 +207,13 @@ function Children({ envelope, items }) {
   );
 }
 
-function Header({ envelope, parent }) {
+function Header({ envelope, parent, onCancel, cancelling }) {
   const kind = TYPE_LABEL[envelope.type] || 'Work';
   const where = envelope.type === 'C' && envelope.checkpoint
     ? ` ${envelope.checkpoint}${envelope.checkpoint_total ? ` of ${envelope.checkpoint_total}` : ''}`
     : envelope.type === 'T' && envelope.step ? ` ${envelope.step}` : '';
+  const canCancel = envelope.type === 'M' && !envelope.settled;
+  const cancelLabel = envelope.status === 'blocked' || envelope.status === 'needs_input' ? 'Dismiss' : 'Cancel mission';
   return (
     <>
       <nav className={styles.crumbs} aria-label="Breadcrumb">
@@ -236,7 +239,14 @@ function Header({ envelope, parent }) {
             {!envelope.completed_at && envelope.updated_at && <span title={formatDate(envelope.updated_at)}>Last change {timeAgo(envelope.updated_at)}</span>}
           </div>
         </div>
-        <StatusBadge outcome={envelope.outcome} archived={envelope.archived} />
+        <div className={styles.headActions}>
+          <StatusBadge outcome={envelope.outcome} archived={envelope.archived} />
+          {canCancel && (
+            <button type="button" className="btn btn-sm btn-danger" disabled={cancelling} onClick={onCancel}>
+              {cancelling ? 'Stopping…' : cancelLabel}
+            </button>
+          )}
+        </div>
       </header>
     </>
   );
@@ -245,6 +255,8 @@ function Header({ envelope, parent }) {
 /** @param {{id: string}} props  the envelope id from the URL */
 export function WorkDetail({ id }) {
   const [settled, setSettled] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState(null);
   const { data, error, loading, refresh } = usePoll(`/api/work/${encodeURIComponent(id)}`, settled ? SETTLED_POLL_MS : OPEN_POLL_MS);
   // Changing the poll interval starts the poll over; keep showing the last answer meanwhile.
   const [last, setLast] = useState(null);
@@ -254,6 +266,19 @@ export function WorkDetail({ id }) {
     setSettled(Boolean(data.envelope?.settled));
   }, [data]);
   const view = data || last;
+
+  async function cancelMission() {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      await api(`/api/work/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} });
+      await refresh();
+    } catch (err) {
+      setCancelError(err.message);
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   if (!view) {
     return (
@@ -268,7 +293,8 @@ export function WorkDetail({ id }) {
   const request = envelope.request || envelope.instruction;
   return (
     <div className="page">
-      <Header envelope={envelope} parent={parent} />
+      <Header envelope={envelope} parent={parent} onCancel={cancelMission} cancelling={cancelling} />
+      {cancelError && <p className="error-text">Could not cancel: {cancelError}</p>}
       {error && <p className="error-text">Could not refresh: {error.message}</p>}
       <div className={styles.body}>
         <Waiting waiting={view.waiting} onDecided={refresh} />

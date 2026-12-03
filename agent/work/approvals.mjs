@@ -129,11 +129,58 @@ export function createApprovalChecker(deps) {
   }
 
   /**
+   * Closes any paused `awaiting_approval` child checkpoints and any other still-pending approvals
+   * belonging to a mission that just ended at a gate, so neither checkpoints nor superseded gates
+   * stay stranded in `awaiting_approval` / `pending` forever.
+   */
+  async function closeGateArtifacts(envelope, { rejected, at, error, detail, checkpointId, approvalId }) {
+    const childIds = [...new Set([
+      ...(checkpointId ? [checkpointId] : []),
+      ...(Array.isArray(envelope.children) ? envelope.children : []),
+    ])].filter(Boolean);
+    for (const cid of childIds) {
+      try {
+        const child = await firestoreRead(COLLECTIONS.work, cid);
+        if (!child || child.status !== 'awaiting_approval') continue;
+        const step = applyTransition(child, { to: rejected ? 'rejected' : 'cancelled', at, error });
+        if (!step.ok) continue;
+        const updated = { ...child, ...step.envelope };
+        await firestoreWrite(COLLECTIONS.work, cid, updated);
+        await writeHistory(cid, 'awaiting_approval', updated.status, 'brain', detail);
+      } catch (e) {
+        log('WARN', `Approval gate: could not close paused child ${cid}: ${e.message}`);
+      }
+    }
+    try {
+      const siblingPending = await db.query('', COLLECTIONS.approvals, [
+        { field: 'envelopeId', op: 'EQUAL', value: { stringValue: envelope.id } },
+        { field: 'status', op: 'EQUAL', value: { stringValue: 'pending' } },
+      ], { noOrderBy: true, limit: 50 });
+      for (const other of siblingPending || []) {
+        if (!other?.id || other.id === approvalId) continue;
+        await db.patch(
+          `${COLLECTIONS.approvals}/${other.id}`,
+          ['status', 'resolvedBy', 'resolvedAt', 'reason', '_processed'],
+          {
+            status: { stringValue: 'rejected' },
+            resolvedBy: { stringValue: 'system' },
+            resolvedAt: { stringValue: at },
+            reason: { stringValue: `Mission ${envelope.id} ended (${envelope.status})` },
+            _processed: { booleanValue: true },
+          },
+        );
+      }
+    } catch (e) {
+      log('WARN', `Approval gate: could not close sibling pending approvals for ${envelope.id}: ${e.message}`);
+    }
+  }
+
+  /**
    * Ends a paused mission at its gate through legal transitions only: a rejection ends it `rejected`;
    * an approved mission that cannot continue goes back to `active`, then `failed`. Top-level missions
    * are delivered so the person hears why.
    */
-  async function failAtGate(envelope, { rejected = false, output, error, detail }) {
+  async function failAtGate(envelope, { rejected = false, output, error, detail, checkpointId = null, approvalId = null }) {
     const at = now();
     let current = envelope;
     for (const to of rejected ? ['rejected'] : ['active', 'failed']) {
@@ -145,6 +192,7 @@ export function createApprovalChecker(deps) {
     if (!envelope.parent_id) envelope.delivery_status = 'pending';
     await firestoreWrite(COLLECTIONS.work, envelope.id, envelope);
     await writeHistory(envelope.id, 'awaiting_approval', envelope.status, 'brain', detail);
+    await closeGateArtifacts(envelope, { rejected, at, error, detail, checkpointId, approvalId });
   }
 
   /**
@@ -185,6 +233,8 @@ export function createApprovalChecker(deps) {
             output: `Rejected at the approval gate (approval ${approvalId})${by}.`,
             error: approval.reason || `Approval rejected${by}`,
             detail: `Approval rejected${by}`,
+            checkpointId: approval.checkpointId || null,
+            approvalId,
           });
           log('INFO', `Envelope ${envelopeId} rejected at the approval gate`);
           continue;
@@ -200,6 +250,8 @@ export function createApprovalChecker(deps) {
             output: `Approved${by}, but the paused plan could not be found, so the work could not continue.`,
             error: 'approved, but the mission has no paused plan to resume',
             detail: `Approved${by}; no resume state`,
+            checkpointId: approval.checkpointId || null,
+            approvalId,
           });
           continue;
         }
@@ -222,6 +274,8 @@ export function createApprovalChecker(deps) {
             output: `Approved${by}, but the work could not continue: ${e.message}`,
             error: `resume after approval failed: ${e.message}`,
             detail: `Approved${by}; resume failed`,
+            checkpointId: approval.checkpointId || null,
+            approvalId,
           });
         }
       }

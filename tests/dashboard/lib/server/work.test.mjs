@@ -14,7 +14,7 @@ import { createHistoryWriter } from '../../../../agent/context/history.mjs';
 import { StoreUnavailable } from '../../../../agent/storage/firestore.mjs';
 import { resolveApproval } from '../../../../dashboard/lib/server/approvals.mjs';
 import {
-  checkpointVerdict, getWork, listWork, outcomeOf, requesterOf,
+  cancelWork, checkpointVerdict, getWork, listWork, outcomeOf, requesterOf,
 } from '../../../../dashboard/lib/server/work.mjs';
 
 const MEMBER = { email: 'member@example.com', role: 'member' };
@@ -351,4 +351,48 @@ test('an unknown envelope is a 404, a malformed id a 400, and an outage a 503', 
   };
   await assert.rejects(getWork(failing, 'w-1'), (err) => err.status === 503);
   await assert.rejects(listWork(failing), (err) => err.status === 503);
+});
+
+test('cancelWork cancels blocked/paused missions, closes open children and pending approvals, and refuses terminal or non-mission envelopes', async (t) => {
+  const dash = await startDashboard();
+  t.after(dash.stop);
+
+  await dash.runtime.db.write('work/w-blocked', envelope('w-blocked', {
+    status: 'blocked',
+    blocker: 'Needs manual fix',
+    blocked_at: at(5),
+    children: ['w-cp-paused'],
+  }));
+  await dash.runtime.db.write('work/w-cp-paused', envelope('w-cp-paused', {
+    type: 'C',
+    parent_id: 'w-blocked',
+    status: 'awaiting_approval',
+  }));
+  await dash.runtime.db.write('approvals/apr-b1', {
+    envelopeId: 'w-blocked',
+    checkpointId: 'w-cp-paused',
+    status: 'pending',
+    title: 'Approve send',
+    _processed: false,
+  });
+
+  // Refuses cancelling a non-mission checkpoint directly
+  await assert.rejects(cancelWork(dash.runtime, { id: 'w-cp-paused', user: MEMBER }), (err) => err.status === 400);
+
+  const res = await cancelWork(dash.runtime, { id: 'w-blocked', user: MEMBER, reason: 'No longer needed' });
+  assert.equal(res.ok, true);
+  assert.equal(res.status, 'cancelled');
+
+  const afterM = await dash.runtime.db.read('work/w-blocked');
+  assert.equal(afterM.status, 'cancelled');
+  assert.equal(afterM.cancelled_reason, 'No longer needed');
+  const afterCp = await dash.runtime.db.read('work/w-cp-paused');
+  assert.equal(afterCp.status, 'cancelled');
+  const afterApr = await dash.runtime.db.read('approvals/apr-b1');
+  assert.equal(afterApr.status, 'rejected');
+  assert.equal(afterApr._processed, true);
+
+  // Already-terminal mission returns 409
+  await assert.rejects(cancelWork(dash.runtime, { id: 'w-blocked', user: MEMBER }), (err) => err.status === 409);
+  assert.equal(outcomeOf({ status: 'archived', archived_reason: 'rejected' }), 'rejected');
 });
