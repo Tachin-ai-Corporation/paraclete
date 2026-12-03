@@ -151,7 +151,36 @@ export async function verifyMilestone(p) {
   // reservation it never used, cutting out the command the verifier then said never ran.
   const priorBudget = prior ? Math.min(s.ctxVerifyPrior, Math.floor(remaining * 0.35)) : 0;
   const evidenceBudget = Math.min(s.ctxVerifyInput, remaining - priorBudget);
-  log('INFO', `[checkpoint-verify] ${tag}: verifying the milestone (evidence<=${evidenceBudget} prior<=${priorBudget} cap=${maxPrompt} compact=${compact.length} complete=${complete.length})`);
+
+  const rowCut = fullOutputs.some((o) => {
+    const row = rows.find((r) => r.step === o.step);
+    return Boolean(row) && toStr(row.result).length < toStr(o.output).length;
+  });
+  const storedRefs = storedResultRefs(complete);
+
+  // When the complete, lossless evidence (including any expanded stored tool results) already fits
+  // inside Pass 1's evidence budget, hand it to the verifier on Pass 1 directly rather than
+  // judging on a lossy compact view only to re-run Pass 2 immediately afterwards.
+  let firstEvidence = compact;
+  let firstIsComplete = false;
+  if (fullOutputs.length > 0 && (rowCut || storedRefs.length > 0) && complete.length <= evidenceBudget) {
+    if (storedRefs.length === 0) {
+      firstEvidence = complete;
+      firstIsComplete = true;
+    } else if (typeof readToolResult === 'function') {
+      const share = Math.floor(evidenceBudget / Math.max(1, fullOutputs.length));
+      const expandedFirst = await Promise.all(fullOutputs.map(async (o) => ({
+        ...o,
+        output: await expandToolResults(toStr(o.output), { read: readToolResult, budget: share }),
+      })));
+      const candidate = expandedFirst.map((o) => rowLine(o.step, o.agent, o.output)).join('\n');
+      if (candidate.length <= evidenceBudget && storedResultRefs(candidate).length === 0) {
+        firstEvidence = candidate;
+        firstIsComplete = true;
+      }
+    }
+  }
+  log('INFO', `[checkpoint-verify] ${tag}: verifying the milestone (evidence<=${evidenceBudget} prior<=${priorBudget} cap=${maxPrompt} compact=${compact.length} complete=${complete.length}${firstIsComplete ? ` first_complete=${firstEvidence.length}` : ''})`);
 
   const firstPrompt = [
     'Verify that this CHECKPOINT MILESTONE has been achieved. Judge the checkpoint as a',
@@ -178,7 +207,7 @@ export async function verifyMilestone(p) {
       '',
     ] : []),
     '## Combined Task Outputs',
-    smartTruncate(compact || '(no output)', evidenceBudget),
+    smartTruncate(firstEvidence || '(no output)', evidenceBudget),
   ].join('\n');
 
   // ---- First look, with one retry and one reduced prompt for a non-answer ----
@@ -225,27 +254,27 @@ export async function verifyMilestone(p) {
 
   // ---- Re-verification on the complete evidence ----
   // The first look was partial when a task's row was cut, the evidence block was clipped to the
-  // budget, or a large tool result was replaced by its digest. A verdict reached on a partial view
-  // is re-derived on the complete evidence before it stands. A FAIL saying "I could not see it" is
-  // re-derived the same way: it asks for evidence, it does not judge the work.
+  // budget, or a large tool result was replaced by its digest (unless Pass 1 already carried the
+  // full expanded evidence without falling back to the reduced prompt). A verdict reached on a
+  // partial view is re-derived on the complete evidence before it stands. A FAIL saying "I could
+  // not see it" is re-derived the same way: it asks for evidence, it does not judge the work.
   const caveats = [];
-  const rowCut = fullOutputs.some((o) => {
-    const row = rows.find((r) => r.step === o.step);
-    return Boolean(row) && toStr(row.result).length < toStr(o.output).length;
-  });
-  const clipped = compact.length > (reducedUsed ? REDUCED_EVIDENCE_CHARS : evidenceBudget);
-  const storedRefs = storedResultRefs(complete);
+  const clipped = firstEvidence.length > (reducedUsed ? REDUCED_EVIDENCE_CHARS : evidenceBudget);
   const firstToolLog = lastToolLog(answer.output);
-  // If the first cerebellum pass already read every stored tool_results/* ref itself via readFile,
-  // re-running a second pass solely for `digested` repeats work the verifier already completed.
-  const unreadRefs = storedRefs.filter((ref) => !firstToolLog.includes(ref));
+  // If Pass 1 already carried complete expanded evidence (and was not reduced), or the first
+  // cerebellum pass already read every stored tool_results/* ref itself via readFile, re-running
+  // a second pass solely for `digested` repeats work the verifier already completed.
+  const unreadRefs = firstIsComplete && !reducedUsed
+    ? []
+    : storedRefs.filter((ref) => !firstToolLog.includes(ref));
   const digested = unreadRefs.length > 0;
-  const partialView = rowCut || clipped || digested;
+  const effectiveRowCut = rowCut && (!firstIsComplete || reducedUsed);
+  const partialView = effectiveRowCut || clipped || digested;
   const missingEvidence = verdict === 'FAIL' && isMissingEvidenceFail(extractFailSummary(answer.output));
   let reverified = false;
-  let fullEvidence = '';
+  let fullEvidence = firstIsComplete && !reducedUsed ? firstEvidence : '';
   if (verdict && (partialView || missingEvidence)) {
-    const trigger = missingEvidence ? 'missing-evidence' : [rowCut && 'row-cut', clipped && 'clipped', digested && 'digested'].filter(Boolean).join('+');
+    const trigger = missingEvidence ? 'missing-evidence' : [effectiveRowCut && 'row-cut', clipped && 'clipped', digested && 'digested'].filter(Boolean).join('+');
     log('WARN', `[checkpoint-verify] ${tag}: re-verifying a ${verdict} on the complete evidence (trigger=${trigger}, compact=${compact.length} complete=${complete.length} budget=${evidenceBudget})`);
     // The re-check prompt is lean (criteria and evidence only), so it can spend nearly the whole
     // prompt budget on evidence, under the configured ceiling.
@@ -294,7 +323,7 @@ export async function verifyMilestone(p) {
   // An attack exists to stop a false pass, so a FAIL never needs one. It is its own call, so the
   // whole output budget goes to attacking instead of competing with the verdict inside one reply.
   if (verdict === 'PASS' && (stakesAtLeast(stakes, s.attackStakesMin) || loadBearing)) {
-    const evidence = reverified
+    const evidence = (reverified || (firstIsComplete && !reducedUsed))
       ? fullEvidence
       : smartTruncate(compact || '(no output)', Math.max(1000, maxPrompt - BOILERPLATE - critText.length));
     const attackPrompt = [

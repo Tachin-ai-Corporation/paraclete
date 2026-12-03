@@ -110,6 +110,18 @@ export function attachmentsOf(env) {
 }
 
 /**
+ * Whether an envelope's text is already intentionally formatted for the recipient (for example, a
+ * structured daily report queued by `support-inbox post`) and should be delivered verbatim without
+ * LLM prose re-voicing.
+ *
+ * @param {object} env
+ * @returns {boolean}
+ */
+export function isPreformatted(env) {
+  return env?.source_meta?.preformatted === true;
+}
+
+/**
  * What kind of message this is, for the voice. Given to the model as guidance, never put in the
  * text, so a message sent unvoiced does not carry it.
  *
@@ -228,12 +240,14 @@ export function createDelivery({
       log('WARN', 'envelope reached the mouth with only an artifact footer; prefixed a plain summary', { envelope: env.id });
     }
 
-    const voiced = await voice({
-      rawText: body,
-      question: env.instruction || env.context_summary || '',
-      contextHint: contextHintFor(env),
-      convoTail: await voicingTail({ address: addr, envelope: env }),
-    });
+    const voiced = isPreformatted(env)
+      ? { action: 'deliver', text: String(body || '').trim(), voiced: 'preformatted' }
+      : await voice({
+        rawText: body,
+        question: env.instruction || env.context_summary || '',
+        contextHint: contextHintFor(env),
+        convoTail: await voicingTail({ address: addr, envelope: env }),
+      });
 
     if (voiced.action === 'deliver') {
       // Keyed by the envelope and what it says: a delivery retried after a crash is posted once.

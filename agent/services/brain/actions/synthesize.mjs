@@ -97,6 +97,11 @@ function establishedEvidence(priorResults, budget) {
   return smartTruncate(text, budget);
 }
 
+const REDUCED_SYNTH_EVIDENCE_CHARS = 6000;
+
+const synthDiag = (v, promptText) => `chars=${String(v?.output || '').length} finishReason=${v?.finishReason || 'unknown'} `
+  + `promptChars=${String(promptText || '').length} error=${String(v?.error || 'none').slice(0, 120)}`;
+
 /**
  * Loads full task outputs (with stored tool_results/* expanded when available) for a single
  * missing-evidence re-verification pass so truncated summaries never falsely block verified work.
@@ -210,7 +215,9 @@ export async function handleSynthesize(ctx, deps) {
       'Verify that this mission synthesis meets the acceptance criteria. It is what the person',
       'will read: judge whether it claims more than the work established and whether it keeps',
       'its honest caveats. Apply the verification skill rules, and call',
-      'report_pass or report_fail as soon as you reach your judgment.',
+      'report_pass or report_fail AS SOON AS you have reached your judgment. Do not save the',
+      'tool call for the end of a long write-up: if your output budget runs out first, the',
+      'verdict you reached is lost.',
       ...(extraNotice ? ['', extraNotice] : []),
       '',
       '## Acceptance Criteria',
@@ -234,12 +241,61 @@ export async function handleSynthesize(ctx, deps) {
         'A winning attack is a FAIL with the attack as the recommendation.',
       ] : []),
     ].join('\n');
+    const buildReducedSynthPrompt = () => [
+      'Verify this mission synthesis against its acceptance criteria. Call report_pass or',
+      'report_fail exactly once as soon as you reach your judgment. Be brief — one sentence',
+      'of reasoning per criterion.',
+      '',
+      '## Acceptance Criteria',
+      smartTruncate(toStr(envelope.accept_criteria || 'Complete the requested task successfully'), 2000),
+      '',
+      '## Mission Synthesis',
+      smartTruncate(output || '(empty)', 8000),
+      ...(established ? [
+        '',
+        '## Previously Established (summary)',
+        smartTruncate(established, REDUCED_SYNTH_EVIDENCE_CHARS),
+      ] : []),
+    ].join('\n');
     try {
+      const firstPrompt = buildSynthPrompt('## Previously Established (checkpoints that passed verification)', established);
       let verification = await callAgent('cerebellum', {
-        instruction: buildSynthPrompt('## Previously Established (checkpoints that passed verification)', established),
+        instruction: firstPrompt,
         _missionId: envelope.id,
       });
       let verdict = extractVerdict(verification?.output);
+      if (verdict !== 'PASS' && verdict !== 'FAIL') verdict = null;
+
+      // Mirror checkpoint verification: a single non-answer (empty reply, MAX_TOKENS before the
+      // tool call, or a MALFORMED_FUNCTION_CALL refusal) should not silently drop the verdict and
+      // falsely flag a verified mission for review.
+      if (!verdict) {
+        if (/MALFORMED_FUNCTION_CALL/i.test(String(verification?.finishReason || ''))) {
+          log('WARN', `[synthesize] no verdict on ${envelope.id}, and the refusal is deterministic; skipping identical retry (${synthDiag(verification, firstPrompt)})`);
+        } else {
+          log('WARN', `[synthesize] no verdict on ${envelope.id}; retrying once (${synthDiag(verification, firstPrompt)})`);
+          verification = await callAgent('cerebellum', {
+            instruction: firstPrompt,
+            _missionId: envelope.id,
+          });
+          verdict = extractVerdict(verification?.output);
+          if (verdict !== 'PASS' && verdict !== 'FAIL') verdict = null;
+        }
+        if (!verdict) {
+          const reducedPrompt = buildReducedSynthPrompt();
+          verification = await callAgent('cerebellum', {
+            instruction: reducedPrompt,
+            _missionId: envelope.id,
+          });
+          verdict = extractVerdict(verification?.output);
+          if (verdict !== 'PASS' && verdict !== 'FAIL') verdict = null;
+          if (verdict) {
+            log('INFO', `[synthesize] the reduced prompt produced ${verdict} on ${envelope.id}`);
+          } else {
+            log('WARN', `[synthesize] the reduced prompt also returned no verdict on ${envelope.id} (${synthDiag(verification, reducedPrompt)})`);
+          }
+        }
+      }
       let summary = verdict === 'FAIL' ? extractFailSummary(verification.output) : '';
 
       // If synthesis verification failed only because the summary view was truncated, re-check once
@@ -257,7 +313,7 @@ export async function handleSynthesize(ctx, deps) {
             _missionId: envelope.id,
           });
           const reVerdict = extractVerdict(re?.output);
-          if (reVerdict) {
+          if (reVerdict === 'PASS' || reVerdict === 'FAIL') {
             verification = re;
             verdict = reVerdict;
             summary = reVerdict === 'FAIL' ? extractFailSummary(re.output) : '';

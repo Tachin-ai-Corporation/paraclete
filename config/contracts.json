@@ -76,7 +76,7 @@
     "images_kept": 3,
     "record": {
       "_comment": "What the tool log keeps of each result for everyone after the organ that ran it. Up to verbatim_chars is kept word for word; a larger result is stored in full in tool_results (expiring after store_ttl_days) and replaced in the log by a digest plus its reference. Never cut silently.",
-      "verbatim_chars": 4000,
+      "verbatim_chars": 12000,
       "digest_target_chars": 3000,
       "digest_max_chars": 4000,
       "digest_timeout_ms": 15000,

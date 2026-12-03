@@ -285,6 +285,25 @@ describe('the delivery pass', () => {
     assert.equal(t.turns[0].threadKey, 'gchat-spaces~A~threads~t');
   });
 
+  test('preformatted notifications skip LLM voicing and deliver verbatim', async () => {
+    const formatted = '*Daily Report*\n• Item 1 — https://example.com/1';
+    const t = setup({
+      'work/w-post': envelope({
+        id: 'w-post',
+        type: 'R',
+        intent: 'notification',
+        output: formatted,
+        delivery_address: CHAT,
+        source_channel: 'gchat',
+        source_meta: { notification_type: 'inbox_update', preformatted: true, address: CHAT },
+      }),
+    });
+    assert.deepEqual(await t.delivery.pass(), { delivered: 1, failed: 0, waiting: 0 });
+    assert.equal(t.voiceCalls.length, 0, 'preformatted envelopes bypass the voice LLM');
+    assert.equal(t.sent[0].text, formatted);
+    assert.equal(t.turns[0].text, formatted);
+  });
+
   test('the queue query is strict and needs no composite index', async () => {
     const t = setup();
     const seen = [];
