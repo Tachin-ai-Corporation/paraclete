@@ -490,7 +490,7 @@ describe('milestone verification', () => {
     const MIDDLE = 'WEST-REGION-TABLE-EMPTY';
     const long = `Wrote report.md.\n${'north row\n'.repeat(60)}${MIDDLE}\n${'south row\n'.repeat(60)}`;
     const w = world({
-      settings: { ctxAgentStep: 400 },
+      settings: { ctxAgentStep: 400, ctxVerifyInput: 800, verifyFullEvidenceMaxChars: 10000 },
       script: { motor: [{ success: true, output: long, durationMs: 20000 }], cerebellum: [pass(), fail('the west table is empty')] },
     });
     const out = await w.run(PLAN.slice(0, 1));
@@ -517,9 +517,10 @@ describe('milestone verification', () => {
   });
 
   it('the complete-evidence re-check reads stored tool results back through the client', async () => {
-    const stored = `STORED-SHEET-ROWS ${'r'.repeat(200)}`;
+    const stored = `STORED-SHEET-ROWS ${'r'.repeat(2000)}`;
     const out = `Read it back.${toolLog(`[TOOL] runCommand({"command":"sheet-read"}) → [digest of ${stored.length} chars — full result: ${REF}]\nfour regions, totals match`)}`;
     const w = world({
+      settings: { ctxVerifyInput: 800, verifyFullEvidenceMaxChars: 10000 },
       seed: { [REF]: { result: stored } },
       script: { motor: [{ success: true, output: out, durationMs: 20000 }], cerebellum: [pass(), pass()] },
     });
