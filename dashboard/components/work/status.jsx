@@ -29,8 +29,9 @@ export function statusLabel(outcome) {
 
 export function StatusBadge({ outcome, archived = false }) {
   const [label, tone] = STATUS[outcome] || [outcome || 'Unknown', 'neutral'];
+  const busy = outcome === 'active' ? ' badge-busy' : '';
   return (
-    <span className={`badge badge-${tone}`} title={archived ? 'Archived after it ended' : undefined}>
+    <span className={`badge badge-${tone}${busy}`} title={archived ? 'Archived after it ended' : undefined}>
       {label}
     </span>
   );

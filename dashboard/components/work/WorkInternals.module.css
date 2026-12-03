@@ -9,5 +9,5 @@
 .internals > * + * { margin-top: var(--space-3); }
 
 .ledger { overflow-x: auto; font-size: 13px; }
-.key { font-family: var(--font-mono); font-size: 12px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key { font-family: var(--font-mono), ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .when { white-space: nowrap; }
