@@ -260,6 +260,24 @@ describe('createApprovalChecker', () => {
 });
 
 describe('startPolling and stopPolling', () => {
+  it('rejecting an approval also closes paused awaiting_approval child checkpoints and sibling pending gates', async () => {
+    const cp = { id: 'w-cp1', type: 'C', parent_id: 'w-m1', status: 'awaiting_approval', instruction: 'Gate checkpoint' };
+    const m = pausedMission({ children: ['w-cp1'] });
+    const w = world(
+      {
+        'apr-1': resolved('rejected', { checkpointId: 'w-cp1', reason: 'Do not send' }),
+        'apr-old': { envelopeId: 'w-m1', status: 'pending', _processed: false },
+      },
+      [m, cp],
+    );
+    await w.poll();
+    const cpWrite = w.writes.find((x) => x.id === 'w-cp1');
+    assert.ok(cpWrite, 'paused checkpoint was updated');
+    assert.equal(cpWrite.doc.status, 'rejected');
+    assert.equal(w.db.docs.get(`${COLLECTIONS.approvals}/apr-old`).status, 'rejected');
+    assert.equal(w.db.docs.get(`${COLLECTIONS.approvals}/apr-old`)._processed, true);
+  });
+
   it('starts one interval and stops it', () => {
     const { checker } = world({});
     checker.startPolling(60_000);

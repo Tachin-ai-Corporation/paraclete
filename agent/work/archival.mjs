@@ -19,7 +19,7 @@ export const DEFAULT_ARCHIVAL_CONFIG = Object.freeze({
 });
 
 /** A parent in one of these states can never collect its children's results. */
-const DEAD_PARENT_STATUSES = ['cancelled', 'archived', 'failed'];
+const DEAD_PARENT_STATUSES = ['cancelled', 'archived', 'failed', 'rejected', 'timed_out', 'complete'];
 
 /**
  * When a waiting envelope's timed wait is due to end, or null for a wait with no (readable) resume
@@ -151,6 +151,17 @@ export function createArchivalSweeper(deps) {
       }
       if (cancelledCount) log('INFO', `Archived ${cancelledCount} cancelled envelopes (>${staleCleanupHours}h old)`);
 
+      // 4b. Rejected envelopes.
+      let rejectedCount = 0;
+      for (const env of await byStatus('rejected')) {
+        const age = env.completed_at || env.updated_at || env.created_at;
+        if (age && age < staleCutoff) {
+          await archive(env, 'rejected');
+          rejectedCount++;
+        }
+      }
+      if (rejectedCount) log('INFO', `Archived ${rejectedCount} rejected envelopes (>${staleCleanupHours}h old)`);
+
       // 5. Timed-out envelopes.
       let timedOutCount = 0;
       for (const env of await byStatus('timed_out')) {
@@ -198,12 +209,13 @@ export function createArchivalSweeper(deps) {
       if (staleActiveCount) log('INFO', `Cancelled ${staleActiveCount} stale active envelopes`);
 
       // 8. Orphaned children. A child whose parent can no longer collect it would otherwise run, or
-      // wait, for nothing.
+      // wait, for nothing (including checkpoints left in awaiting_approval after a gate rejection).
       const children = [
         ...active,
         ...(await byStatus('pending')),
         ...(await byStatus('queued')),
         ...(await byStatus('blocked')),
+        ...(await byStatus('awaiting_approval')),
         ...waiting,
       ].filter((env) => env.parent_id && env.status !== 'cancelled');
       let orphanCount = 0;
@@ -214,11 +226,39 @@ export function createArchivalSweeper(deps) {
           orphanCount++;
         }
       }
-      if (orphanCount) log('INFO', `Cancelled ${orphanCount} orphaned children (parent cancelled/archived/failed/missing)`);
+      if (orphanCount) log('INFO', `Cancelled ${orphanCount} orphaned children (parent ended/missing)`);
 
-      totalArchived = failedCount + completeCount + needsInputCount + cancelledCount + timedOutCount;
+      // 9. Orphaned pending approvals whose mission moved on, ended, or opened a newer gate.
+      let staleApprovalCount = 0;
+      const pendingApprovals = (await firestoreQuery(COLLECTIONS.approvals, [
+        { field: 'status', op: 'EQUAL', value: { stringValue: 'pending' } },
+      ])) || [];
+      for (const apr of pendingApprovals) {
+        if (!apr?.id || !apr.envelopeId) continue;
+        const mission = await firestoreRead(COLLECTIONS.work, apr.envelopeId);
+        const pausedId = mission?.source_meta?.paused_approval_id;
+        const stillLive = Boolean(mission && mission.status === 'awaiting_approval' && (!pausedId || pausedId === apr.id));
+        if (stillLive) continue;
+        const reason = !mission
+          ? `Mission ${apr.envelopeId} no longer exists`
+          : mission.status !== 'awaiting_approval'
+            ? `Mission ${apr.envelopeId} is ${mission.status}`
+            : `Superseded by approval ${pausedId}`;
+        await firestoreWrite(COLLECTIONS.approvals, apr.id, {
+          ...apr,
+          status: 'rejected',
+          resolvedBy: 'system',
+          resolvedAt: now,
+          reason,
+          _processed: true,
+        });
+        staleApprovalCount++;
+      }
+      if (staleApprovalCount) log('INFO', `Closed ${staleApprovalCount} orphaned pending approval(s)`);
+
+      totalArchived = failedCount + completeCount + needsInputCount + cancelledCount + rejectedCount + timedOutCount;
       const totalCancelled = waitingCount + staleActiveCount + orphanCount;
-      log('INFO', `Archival sweep complete: ${totalArchived} archived, ${totalCancelled} cancelled (${failedCount} failed, ${completeCount} complete, ${needsInputCount} unanswered, ${cancelledCount} cancelled, ${timedOutCount} timed_out, ${waitingCount} waiting, ${staleActiveCount} stale_active, ${orphanCount} orphans)`);
+      log('INFO', `Archival sweep complete: ${totalArchived} archived, ${totalCancelled} cancelled, ${staleApprovalCount} stale approvals closed (${failedCount} failed, ${completeCount} complete, ${needsInputCount} unanswered, ${cancelledCount} cancelled, ${rejectedCount} rejected, ${timedOutCount} timed_out, ${waitingCount} waiting, ${staleActiveCount} stale_active, ${orphanCount} orphans)`);
     } catch (e) {
       log('WARN', `Archival sweep error: ${e.message}`);
     }

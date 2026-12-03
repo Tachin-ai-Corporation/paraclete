@@ -4,6 +4,7 @@
 .crumbs a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
 
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }
+.headActions { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
 .headText { min-width: 0; }
 .headText h1 { overflow-wrap: anywhere; }
 .kicker { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); margin-bottom: var(--space-1); }

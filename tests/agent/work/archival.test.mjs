@@ -183,15 +183,56 @@ describe('cancelling work that can no longer progress', () => {
     assert.equal(h.writes.filter((w) => w.id === 'w-stuck-child').length, 1);
     assert.equal(h.doc('w-stuck-child').cancelled_reason, 'Stale active >12h');
   });
+
+  it('archives stale rejected missions, cancels awaiting_approval children of ended parents, and closes orphaned pending approvals', async () => {
+    const workDocs = new Map([
+      ['w-rej-old', { id: 'w-rej-old', type: 'M', status: 'rejected', completed_at: ago(25) }],
+      ['w-rej-new', { id: 'w-rej-new', type: 'M', status: 'rejected', completed_at: ago(2) }],
+      ['w-cp-orphan', { id: 'w-cp-orphan', type: 'C', parent_id: 'w-rej-new', status: 'awaiting_approval', updated_at: ago(2) }],
+      ['w-live-m', { id: 'w-live-m', type: 'M', status: 'awaiting_approval', source_meta: { paused_approval_id: 'apr-live' } }],
+    ]);
+    const aprDocs = new Map([
+      ['apr-stale', { id: 'apr-stale', envelopeId: 'w-rej-new', status: 'pending', _processed: false }],
+      ['apr-superseded', { id: 'apr-superseded', envelopeId: 'w-live-m', status: 'pending', _processed: false }],
+      ['apr-live', { id: 'apr-live', envelopeId: 'w-live-m', status: 'pending', _processed: false }],
+    ]);
+    const sweeper = createArchivalSweeper({
+      firestoreQuery: async (collection, filters) => {
+        const status = filters.find((f) => f.field === 'status').value.stringValue;
+        const src = collection === COLLECTIONS.approvals ? aprDocs : workDocs;
+        return [...src.values()].filter((d) => d.status === status).map((d) => ({ ...d }));
+      },
+      firestoreRead: async (collection, id) => {
+        const src = collection === COLLECTIONS.approvals ? aprDocs : workDocs;
+        return src.has(id) ? { ...src.get(id) } : null;
+      },
+      firestoreWrite: async (collection, id, data) => {
+        const src = collection === COLLECTIONS.approvals ? aprDocs : workDocs;
+        src.set(id, { ...data });
+      },
+      logger: () => {},
+      clock: () => NOW,
+    });
+    await sweeper.sweep();
+    assert.equal(workDocs.get('w-rej-old').status, 'archived');
+    assert.equal(workDocs.get('w-rej-old').archived_reason, 'rejected');
+    assert.equal(workDocs.get('w-rej-new').status, 'rejected');
+    assert.equal(workDocs.get('w-cp-orphan').status, 'cancelled');
+    assert.equal(aprDocs.get('apr-stale').status, 'rejected');
+    assert.equal(aprDocs.get('apr-stale')._processed, true);
+    assert.equal(aprDocs.get('apr-superseded').status, 'rejected');
+    assert.equal(aprDocs.get('apr-superseded')._processed, true);
+    assert.equal(aprDocs.get('apr-live').status, 'pending');
+  });
 });
 
 describe('the sweep itself', () => {
-  it('queries only the work collection, by status', async () => {
+  it('queries only work and approvals collections, by status', async () => {
     const h = harness([]);
     await h.sweeper.sweep();
     assert.ok(h.queries.length > 0);
-    assert.ok(h.queries.every((q) => q.collection === COLLECTIONS.work));
-    assert.ok(h.writes.every((w) => w.collection === COLLECTIONS.work));
+    assert.ok(h.queries.every((q) => q.collection === COLLECTIONS.work || q.collection === COLLECTIONS.approvals));
+    assert.ok(h.writes.every((w) => w.collection === COLLECTIONS.work || w.collection === COLLECTIONS.approvals));
   });
 
   it('a store failure ends the sweep with a warning instead of throwing', async () => {

@@ -34,11 +34,13 @@ function tabLabel(view, counts) {
 /** One line of the agent's Markdown as plain text: emphasis and code marks dropped. */
 const plainLine = (text) => String(text || '').replace(/\*\*|`/g, '').replace(/^#+\s*/, '');
 
-function MissionRow({ mission }) {
+function MissionRow({ mission, onCancel, cancellingId }) {
   const waitText = mission.view === 'waiting'
     ? plainLine(mission.waiting_for) || (mission.wait_resume_at ? `Resumes ${formatDate(mission.wait_resume_at)}` : '')
     : '';
   const ended = mission.completed_at || (mission.view === 'done' || mission.view === 'failed' ? mission.updated_at : null);
+  const canDismiss = mission.view === 'waiting' || mission.view === 'active';
+  const busy = cancellingId === mission.id;
   return (
     <tr>
       <td className={styles.titleCell}>
@@ -50,7 +52,13 @@ function MissionRow({ mission }) {
       <td><StatusBadge outcome={mission.outcome} archived={mission.archived} /></td>
       <td className={styles.who}>{mission.requested_by ? requesterText(mission.requested_by) : <span className="muted">Not recorded</span>}</td>
       <td className={styles.when} title={formatDate(mission.created_at)}>{timeAgo(mission.created_at)}</td>
-      <td className={styles.when} title={formatDate(ended)}>{ended ? timeAgo(ended) : ''}</td>
+      <td className={styles.when} title={formatDate(ended)}>
+        {ended ? timeAgo(ended) : (canDismiss ? (
+          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => onCancel(mission.id)}>
+            {busy ? 'Stopping…' : (mission.outcome === 'blocked' || mission.outcome === 'needs_input' ? 'Dismiss' : 'Cancel')}
+          </button>
+        ) : '')}
+      </td>
     </tr>
   );
 }
@@ -58,8 +66,23 @@ function MissionRow({ mission }) {
 export function WorkList() {
   const [view, setView] = useHashTab(VIEWS, 'all');
   const [replies, setReplies] = useState(false);
+  const [cancellingId, setCancellingId] = useState(null);
+  const [cancelError, setCancelError] = useState(null);
   const path = `/api/work?view=${view}${replies ? '&replies=1' : ''}`;
-  const { data, error, loading } = usePoll(path, OPEN_VIEWS.has(view) ? 10_000 : 30_000);
+  const { data, error, loading, refresh } = usePoll(path, OPEN_VIEWS.has(view) ? 10_000 : 30_000);
+
+  async function handleCancel(missionId) {
+    setCancellingId(missionId);
+    setCancelError(null);
+    try {
+      await api(`/api/work/${encodeURIComponent(missionId)}/cancel`, { method: 'POST', body: {} });
+      await refresh();
+    } catch (err) {
+      setCancelError(err.message);
+    } finally {
+      setCancellingId(null);
+    }
+  }
 
   // Older pages, fetched on request and kept while the first page refreshes.
   const [older, setOlder] = useState({ path, missions: [], next: undefined });
@@ -110,6 +133,7 @@ export function WorkList() {
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setView('waiting')}>See what they wait for</button>
         </p>
       )}
+      {cancelError && <p className="error-text">Could not cancel mission: {cancelError}</p>}
       <AsyncState loading={loading && !data} error={error} empty={Boolean(data) && missions.length === 0} emptyText={EMPTY[view]}>
         {missions.length > 0 && (
           <div className={styles.tableWrap}>
@@ -124,7 +148,7 @@ export function WorkList() {
                 </tr>
               </thead>
               <tbody>
-                {missions.map((mission) => <MissionRow key={mission.id} mission={mission} />)}
+                {missions.map((mission) => <MissionRow key={mission.id} mission={mission} onCancel={handleCancel} cancellingId={cancellingId} />)}
               </tbody>
             </table>
           </div>
