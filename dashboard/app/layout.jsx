@@ -10,13 +10,14 @@ import { Shell } from '@/components/Shell.jsx';
 import { NoAccess } from '@/components/NoAccess.jsx';
 import './globals.css';
 
+// Fetched once at build time and served from this app: browsers never ask Google Fonts.
 const sans = Geist({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
 
 export const dynamic = 'force-dynamic';
 
 export const metadata = {
-  title: 'Paraclete',
+  title: { default: 'Paraclete', template: '%s · Paraclete' },
   description: 'Your agent: chat, work, approvals and settings.',
 };
 

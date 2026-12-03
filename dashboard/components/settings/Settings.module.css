@@ -47,7 +47,7 @@
 
 .confirm { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; justify-content: flex-end; }
 
-.roleSelect { width: auto; min-width: 110px; padding: 4px 8px; }
+.roleSelect { width: auto; min-width: 110px; padding: 4px 30px 4px 10px; }
 
 .inlineRow td { background: var(--bg-raised); }
 .inlineForm { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
