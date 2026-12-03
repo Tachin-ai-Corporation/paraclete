@@ -8,7 +8,7 @@ import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { createSupportDeskClient } from '../../../../agent/providers/support-desk.mjs';
 
 export const USAGE = [
-  'Usage: desk-tickets list [--status <s1,s2>] [--inbox <id>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--url <https://...>] [--json]',
+  'Usage: desk-tickets list [--status <s1,s2>] [--inbox <id>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--full] [--url <https://...>] [--json]',
   '       desk-tickets get <ticket-id> [--url <https://...>] [--json]',
   '       desk-tickets status <ticket-id> --to <status> [--reason "<text>"] [--url <https://...>] [--json]',
   '       desk-tickets assign <ticket-id> (--to <email> | --unassign) [--url <https://...>] [--json]',
@@ -17,6 +17,29 @@ export const USAGE = [
 const VALID_STATUSES = new Set([
   'new', 'needs_review', 'open', 'waiting_on_customer', 'reopened', 'escalated', 'resolved', 'spam_quarantine',
 ]);
+
+/**
+ * Strips bulky draft prose and internal Firestore metadata from a ticket list row while keeping
+ * every operational field intact. Use `desk-tickets get <id>` (or `list --full`) for full drafts.
+ *
+ * @param {object} t
+ * @returns {object}
+ */
+export function compactTicketRow(t) {
+  if (!t || typeof t !== 'object') return t;
+  const out = {};
+  for (const [k, v] of Object.entries(t)) {
+    if (k === 'activeDraft' || k === '_name' || k === '_updateTime') continue;
+    out[k] = v;
+  }
+  const hasDraft = Boolean(t.activeDraft || t.hasDraft);
+  out.hasDraft = hasDraft;
+  if (hasDraft) {
+    out.draftRevision = t.activeDraft?.revision ?? t.draftRevision ?? 1;
+    out.draftUpdatedAt = t.activeDraft?.updatedAt ?? t.draftUpdatedAt ?? null;
+  }
+  return out;
+}
 
 /**
  * Parses CLI arguments for `desk-tickets`.
@@ -37,6 +60,7 @@ export function parseArgs(argv) {
         assignee: { type: 'string' },
         policy: { type: 'string' },
         limit: { type: 'string' },
+        full: { type: 'boolean' },
         to: { type: 'string' },
         reason: { type: 'string' },
         unassign: { type: 'boolean' },
@@ -71,6 +95,7 @@ export function parseArgs(argv) {
       assignee: values.assignee ? values.assignee.trim().toLowerCase() : '',
       policy: values.policy ? values.policy.trim() : '',
       limit,
+      full: values.full === true,
     };
   }
 
@@ -119,8 +144,15 @@ export async function main(argv, deps = {}) {
         assignee: args.assignee,
         policy: args.policy,
         limit: args.limit,
+        ...(args.full ? { detail: 'full' } : { detail: 'compact' }),
       });
-      if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
+      if (args.json) {
+        const out = args.full
+          ? data
+          : { ...data, tickets: (data.tickets || []).map(compactTicketRow) };
+        stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+        return 0;
+      }
       const rows = data.tickets || [];
       if (!rows.length) { stdout.write('No matching tickets.\n'); return 0; }
       stdout.write(`Tickets (${rows.length}):\n`);

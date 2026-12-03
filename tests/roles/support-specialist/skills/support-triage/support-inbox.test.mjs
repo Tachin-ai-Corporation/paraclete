@@ -345,6 +345,7 @@ describe('support-inbox', () => {
     assert.equal(env.delivery_status, 'pending');
     assert.deepEqual(env.delivery_address, { channel: 'gchat', space: 'spaces/AAA', thread: 'spaces/AAA/threads/t1' });
     assert.equal(env.source_meta.notification_type, 'inbox_update');
+    assert.equal(env.source_meta.preformatted, true);
     assert.equal(env.output, 'Setup complete; 1 open ticket.');
   });
 

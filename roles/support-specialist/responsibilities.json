@@ -5,6 +5,7 @@
     {
       "id": "r-support-triage",
       "name": "Support Inbox Triage",
+      "project_id": "support",
       "schedule": "*/15 * * * *",
       "timezone": "UTC",
       "enabled": false,

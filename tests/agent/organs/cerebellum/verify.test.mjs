@@ -195,10 +195,35 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
   const long = `${'head line\n'.repeat(80)}${MIDDLE}\n${'tail line\n'.repeat(80)}`;
   const cutRows = [{ step: '1.1', agent: 'motor', result: smartTruncate(long, 500), success: true }];
   const fullOut = [{ step: '1.1', agent: 'motor', output: long }];
+  // Mirrors production geometry where Pass 1's compact budget is smaller than Pass 2's full budget.
+  const twoPassSettings = { ctxVerifyInput: 1000, verifyFullEvidenceMaxChars: 10000 };
+
+  it('promotes complete evidence directly into Pass 1 when it fits inside the evidence budget', async () => {
+    const v = verifier([pass()]);
+    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut }));
+    assert.equal(r.verdict, 'met');
+    assert.deepEqual(r.trail, ['first:PASS']);
+    assert.match(v.prompts[0].instruction, new RegExp(MIDDLE), 'Pass 1 receives the complete evidence directly');
+  });
+
+  it('expands stored tool results into Pass 1 directly when the expanded evidence fits the budget', async () => {
+    const stored = `FULL-STORED-RESULT ${'r'.repeat(200)}`;
+    const out = `Read the sheet back.${toolLog(`[TOOL] runCommand({"command":"sheet-read"}) → [digest of ${stored.length} chars — full result: ${REF}]\na short digest of the sheet`)}`;
+    const v = verifier([pass()]);
+    const reads = [];
+    const r = await verifyMilestone(base(v.callAgent, {
+      rows: [{ step: '1.1', agent: 'motor', result: out, success: true }],
+      fullOutputs: [{ step: '1.1', agent: 'motor', output: out }],
+      readToolResult: async (ref) => { reads.push(ref); return ref === REF ? stored : null; },
+    }));
+    assert.deepEqual(r.trail, ['first:PASS']);
+    assert.deepEqual(reads, [REF]);
+    assert.match(v.prompts[0].instruction, /FULL-STORED-RESULT/);
+  });
 
   it('a PASS on a cut row is re-verified, and a FAIL on the complete evidence wins', async () => {
     const v = verifier([pass(), fail('the west region table is empty')]);
-    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut }));
+    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut, settings: twoPassSettings }));
     assert.doesNotMatch(v.prompts[0].instruction, new RegExp(MIDDLE), 'the first look really was partial');
     assert.match(v.prompts[1].instruction, new RegExp(MIDDLE), 'the re-check sees the cut middle');
     assert.deepEqual(r.trail, ['first:PASS', 'full:FAIL']);
@@ -208,14 +233,14 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
 
   it('a PASS confirmed on the complete evidence stands as a clean pass', async () => {
     const v = verifier([pass(), pass()]);
-    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut }));
+    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut, settings: twoPassSettings }));
     assert.equal(r.verdict, 'met');
     assert.deepEqual(r.caveats, []);
   });
 
   it('a PASS the complete-evidence re-check could not confirm stands only as met with a caveat', async () => {
     const v = verifier([pass(), empty()]);
-    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut }));
+    const r = await verifyMilestone(base(v.callAgent, { rows: cutRows, fullOutputs: fullOut, settings: twoPassSettings }));
     assert.equal(r.verdict, 'met_with_caveat');
     assert.deepEqual(r.caveats, [CAVEATS.fullUnconfirmed]);
     assert.match(r.row.result, /partial view of the evidence/);
@@ -229,23 +254,24 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
     assert.deepEqual(r.trail, ['first:PASS', 'full:PASS']);
   });
 
-  it('a tool result replaced by its digest counts as partial, and the re-check restores the stored result', async () => {
-    const stored = `FULL-STORED-RESULT ${'r'.repeat(200)}`;
+  it('a tool result replaced by its digest counts as partial when expansion exceeds Pass 1 budget, and the re-check restores the stored result', async () => {
+    const stored = `FULL-STORED-RESULT ${'r'.repeat(2500)}`;
     const out = `Read the sheet back.${toolLog(`[TOOL] runCommand({"command":"sheet-read"}) → [digest of ${stored.length} chars — full result: ${REF}]\na short digest of the sheet`)}`;
     const v = verifier([pass(), pass()]);
     const reads = [];
     const r = await verifyMilestone(base(v.callAgent, {
       rows: [{ step: '1.1', agent: 'motor', result: out, success: true }],
       fullOutputs: [{ step: '1.1', agent: 'motor', output: out }],
+      settings: twoPassSettings,
       readToolResult: async (ref) => { reads.push(ref); return ref === REF ? stored : null; },
     }));
     assert.deepEqual(r.trail, ['first:PASS', 'full:PASS']);
-    assert.deepEqual(reads, [REF]);
+    assert.ok(reads.includes(REF));
     assert.match(v.prompts[1].instruction, /FULL-STORED-RESULT/);
   });
 
   it('skips the digested re-check when the first cerebellum pass already read every stored tool_results ref itself', async () => {
-    const stored = `FULL-STORED-RESULT ${'r'.repeat(200)}`;
+    const stored = `FULL-STORED-RESULT ${'r'.repeat(2500)}`;
     const out = `Read the sheet back.${toolLog(`[TOOL] runCommand({"command":"sheet-read"}) → [digest of ${stored.length} chars — full result: ${REF}]\na short digest of the sheet`)}`;
     const passAfterRead = {
       success: true,
@@ -258,6 +284,7 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
     const r = await verifyMilestone(base(v.callAgent, {
       rows: [{ step: '1.1', agent: 'motor', result: out, success: true }],
       fullOutputs: [{ step: '1.1', agent: 'motor', output: out }],
+      settings: twoPassSettings,
       readToolResult: async () => stored,
     }));
     assert.equal(r.verdict, 'met');

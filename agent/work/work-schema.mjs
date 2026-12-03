@@ -81,6 +81,8 @@ const SOURCE_META = {
     approval_id: { type: 'string' },
     approval_task_index: { type: 'integer', min: 0 },
     notification_type: { type: 'string' },
+    // Structured notifications/reports already formatted for the recipient (mouth delivers verbatim).
+    preformatted: { type: 'boolean' },
     // The checkpoint executor, on a mission paused at an approval gate; cleared when it resumes.
     paused_approval_id: { type: 'string' },
     paused_checkpoint_index: { type: 'integer', min: 0 },

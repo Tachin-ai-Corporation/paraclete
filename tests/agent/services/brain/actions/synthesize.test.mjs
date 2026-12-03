@@ -196,4 +196,41 @@ describe('handleSynthesize', () => {
     assert.equal(env.needs_review, true);
     assert.match(calls.completions[0].output, /Checkpoints passed verification/);
   });
+
+  it('retries once and then uses a reduced prompt when synthesis verification returns no verdict', async () => {
+    let attempt = 0;
+    const { deps, calls } = mockDeps({
+      cerebellum: () => {
+        attempt += 1;
+        return attempt < 2 ? 'I looked at it.' : verdict(true);
+      },
+    });
+    const env = envelope();
+    await handleSynthesize(ctx(env, { synthesis: 'Done.' }), deps);
+    assert.equal(calls.cerebellum.length, 2);
+    assert.equal(calls.completions[0].status, 'complete');
+    assert.equal(env.needs_review, undefined);
+  });
+
+  it('skips identical retry on MALFORMED_FUNCTION_CALL and recovers via the reduced prompt', async () => {
+    let attempt = 0;
+    const calls = { completions: [], cts: [], cerebellum: [] };
+    const deps = {
+      settings: SETTINGS,
+      log: () => {},
+      store: { createCT: async (env, opts) => { calls.cts.push(opts); return 'c-1'; } },
+      completeEnvelope: async (env, opts) => { calls.completions.push(opts); env.status = opts.status; return { ok: true }; },
+      callAgent: async (_organ, payload) => {
+        calls.cerebellum.push(payload);
+        attempt += 1;
+        if (attempt === 1) return { success: true, output: '', finishReason: 'MALFORMED_FUNCTION_CALL' };
+        return { success: true, output: verdict(true) };
+      },
+    };
+    const env = envelope();
+    await handleSynthesize(ctx(env, { synthesis: 'Done.' }), deps);
+    assert.equal(calls.cerebellum.length, 2);
+    assert.match(calls.cerebellum[1].instruction, /Be brief — one sentence/);
+    assert.equal(env.needs_review, undefined);
+  });
 });

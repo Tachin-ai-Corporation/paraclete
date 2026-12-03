@@ -670,7 +670,7 @@ export async function main(argv, deps = {}) {
         children: [],
         depends_on: [],
         source_channel: 'gchat',
-        source_meta: { notification_type: 'inbox_update', address },
+        source_meta: { notification_type: 'inbox_update', preformatted: true, address },
         source_text: null,
         created_at: at,
         started_at: at,

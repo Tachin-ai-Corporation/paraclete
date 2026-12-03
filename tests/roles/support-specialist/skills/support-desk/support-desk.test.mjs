@@ -47,6 +47,36 @@ describe('support-desk skill CLIs', () => {
     const r1 = await capture((stdout, stderr) => deskTickets.main(['list', '--status', 'open', '--json'], { stdout, stderr, client }));
     assert.equal(r1.code, 0, r1.err);
     assert.equal(JSON.parse(r1.out).tickets[0].id, 'tkt_1');
+    assert.equal(ops[0][1].detail, 'compact');
+
+    const richClient = {
+      listTickets: async (q) => {
+        ops.push(['listTicketsRich', q]);
+        return {
+          tickets: [{
+            id: 'tkt_2',
+            ticketNumber: 'TKT-1002',
+            status: 'needs_review',
+            priority: 'high',
+            subject: 'Draft check',
+            _name: 'projects/p/databases/support-desk/documents/tickets/tkt_2',
+            _updateTime: '2026-12-03T00:00:00Z',
+            activeDraft: { revision: 2, updatedAt: '2026-12-03T00:00:00Z', body: 'Very long draft body', initialBody: 'Very long draft body' },
+          }],
+        };
+      },
+    };
+    const rCompact = await capture((stdout, stderr) => deskTickets.main(['list', '--json'], { stdout, stderr, client: richClient }));
+    assert.equal(rCompact.code, 0, rCompact.err);
+    const compactRow = JSON.parse(rCompact.out).tickets[0];
+    assert.equal(compactRow.hasDraft, true);
+    assert.equal(compactRow.draftRevision, 2);
+    assert.equal(compactRow.activeDraft, undefined);
+    assert.equal(compactRow._name, undefined);
+
+    const rFull = await capture((stdout, stderr) => deskTickets.main(['list', '--full', '--json'], { stdout, stderr, client: richClient }));
+    assert.equal(rFull.code, 0, rFull.err);
+    assert.equal(JSON.parse(rFull.out).tickets[0].activeDraft.body, 'Very long draft body');
 
     const r2 = await capture((stdout, stderr) => deskTriage.main(['TKT-1001', '--priority', 'high', '--category', 'access', '--summary', 'Cannot log in', '--compliance-tags', 'soc2:cc6', '--sensitivity', 'confidential', '--json'], { stdout, stderr, client }));
     assert.equal(r2.code, 0, r2.err);
