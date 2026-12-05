@@ -85,6 +85,7 @@ export async function buildGateway(runtime, deps = {}) {
   const clients = createClients({
     project: instance.project,
     googleLocation: contracts.vertex.location,
+    googleTimeoutMs: contracts.brain.gateway_timeout_ms,
     ...(needsAnthropic ? { anthropicLocation: contracts.vertex.anthropic_location } : {}),
     logger: log,
   });

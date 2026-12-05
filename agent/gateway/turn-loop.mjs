@@ -229,6 +229,8 @@ function toolImagesOf(execution) {
 }
 
 const SYNTHESIZE_PROMPT = '[SYNTHESIZE NOW] Stop calling tools: the results you need are already in the tool outputs above. Write your final answer to the task now, in prose, from what you have gathered.';
+const TIME_NOTICE_PROMPT = '[TIME NOTICE] Most of this turn\'s time budget has been used. Finish any in-progress file write and wrap up concisely — do not start new broad probes.';
+const TIME_BUDGET_SYNTHESIZE_PROMPT = '[TIME BUDGET REACHED] Stop calling tools: this turn\'s time budget is nearly exhausted. Write a concise final summary of everything you have already verified and written to disk, naming exact file paths and any remaining gaps.';
 const TOOL_LOG_START = '\n\n---\n[TOOL EXECUTION LOG]';
 
 /**
@@ -281,10 +283,14 @@ export async function runTurn({
   const cfg = resolveSettings(settings);
   const maxSteps = Number.isInteger(limits.maxSteps) && limits.maxSteps > 0 ? limits.maxSteps : 12;
   const maxTokens = Number.isInteger(limits.maxTokens) && limits.maxTokens > 0 ? limits.maxTokens : 8192;
+  const turnTimeoutMs = Number.isFinite(limits.turnTimeoutMs) && limits.turnTimeoutMs > 0 ? limits.turnTimeoutMs : 0;
   const temperature = Number.isFinite(sampling.temperature) ? sampling.temperature : 0.3;
   const topP = Number.isFinite(sampling.topP) ? sampling.topP : 0.95;
   const toolSet = tools && Object.keys(tools).length > 0 ? tools : undefined;
 
+  const turnStart = turnTimeoutMs > 0 ? (Number.isFinite(resume?.turnStart) ? resume.turnStart : now()) : 0;
+  let timeNoticeSent = Boolean(resume?.timeNoticeSent);
+  let timeBudgetReached = false;
   const history = resume ? [...resume.transcript] : [...messages];
   const toolCalls = resume ? [...resume.toolCalls] : [];
   let text = resume?.text || '';
@@ -302,6 +308,8 @@ export async function runTurn({
     text,
     steps: step,
     usage: finalizeUsage(usage),
+    turnStart,
+    timeNoticeSent,
   });
 
   let finishReason = 'stop';
@@ -414,6 +422,19 @@ export async function runTurn({
         logger('INFO', `terminal tool ${terminalTool} ran; the turn ends`);
         break;
       }
+      if (toolSet && turnTimeoutMs > 0) {
+        const elapsedMs = now() - turnStart;
+        if (elapsedMs >= turnTimeoutMs * 0.8) {
+          timeBudgetReached = true;
+          logger('WARN', `turn time budget reached after ${Math.round(elapsedMs / 1000)}s of ${Math.round(turnTimeoutMs / 1000)}s; synthesizing final answer`);
+          break;
+        }
+        if (!timeNoticeSent && elapsedMs >= turnTimeoutMs * 0.65) {
+          timeNoticeSent = true;
+          nudges.push(TIME_NOTICE_PROMPT);
+          logger('INFO', `turn time notice injected at ${Math.round(elapsedMs / 1000)}s of ${Math.round(turnTimeoutMs / 1000)}s`);
+        }
+      }
       if (nudges.length > 0) {
         logger('INFO', 'loop guard warning injected');
         history.push({ role: 'user', content: nudges.join('\n\n') });
@@ -437,20 +458,24 @@ export async function runTurn({
     }
   }
 
-  // A stopped loop already holds the results the model needs. Give it one tool-less step to answer
-  // from them (with no tools it cannot loop again), keeping the tool log. Any failure keeps the stop
-  // message.
-  if (guard.terminated && cfg.loopGuard.synthesize && stepper?.synthesize && !signal?.aborted) {
+  // A stopped loop or a turn approaching its wall-clock deadline already holds the results the model
+  // needs. Give it one tool-less step to answer from them (with no tools it cannot loop or start new
+  // probes), keeping the tool log. Any failure keeps the gathered text and tool log.
+  const shouldSynthesize = ((guard.terminated && cfg.loopGuard.synthesize) || timeBudgetReached)
+    && stepper?.synthesize && !signal?.aborted;
+  if (shouldSynthesize) {
+    const prompt = timeBudgetReached ? TIME_BUDGET_SYNTHESIZE_PROMPT : SYNTHESIZE_PROMPT;
+    const label = timeBudgetReached ? 'time budget synthesis' : 'loop guard synthesis';
     try {
-      const out = await stepper.synthesize([...history, { role: 'user', content: SYNTHESIZE_PROMPT }]);
+      const out = await stepper.synthesize([...history, { role: 'user', content: prompt }]);
       addUsage(usage, out.usage, stepper.provider);
       if (out.text.trim()) {
         const logAt = text.indexOf(TOOL_LOG_START);
         text = quoteToolLogMarkers(out.text) + (logAt >= 0 ? text.slice(logAt) : '');
-        logger('INFO', 'loop guard synthesis answered from the gathered results');
+        logger('INFO', `${label} answered from the gathered results`);
       }
     } catch (e) {
-      logger('WARN', `loop guard synthesis failed (${e.message}); keeping the stop message`);
+      logger('WARN', `${label} failed (${e.message}); keeping the gathered output`);
     }
   }
 

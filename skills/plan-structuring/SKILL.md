@@ -148,7 +148,11 @@ The best plan is the simplest one that gets the work done.
 when the work truly needs a phase gate:
 
 - an approval: a person must approve before the work continues;
-- the first phase must be complete and verified before the second can start.
+- the first phase must be complete and verified before the second can start;
+- a large multi-system investigation whose evidence gathering spans several independent systems and also
+  authors a comprehensive final report from that evidence: put evidence gathering and probes in
+  checkpoint 1 (so verified evidence is committed and preserved), and report authoring in checkpoint 2
+  (so a retry on report authoring never discards or re-runs finished probes).
 
 Do not create a new checkpoint for:
 

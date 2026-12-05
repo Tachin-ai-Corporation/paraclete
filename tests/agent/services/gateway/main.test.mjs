@@ -112,7 +112,12 @@ test('Claude off: Gemini tiers from the contracts, no Anthropic client, served b
 
   assert.deepEqual(reads, [{ path: 'config/settings', opts: { strict: true } }]);
   assert.equal(gateway.claudeEnabled, false);
-  assert.deepEqual(clients.calls, [{ project: 'your-gcp-project', googleLocation: contracts.vertex.location, logger: runtime.log }]);
+  assert.deepEqual(clients.calls, [{
+    project: 'your-gcp-project',
+    googleLocation: contracts.vertex.location,
+    googleTimeoutMs: contracts.brain.gateway_timeout_ms,
+    logger: runtime.log,
+  }]);
   assert.ok(lines.some((l) => l.message.startsWith('models: claude off') && l.claude_enabled === false));
   assert.equal(JSON.stringify(lines).includes(TOKEN), false, 'the token is never logged');
 

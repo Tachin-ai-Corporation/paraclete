@@ -552,9 +552,10 @@ export function planInstruction({ goal, brief = null, skillDoc = '', capabilityM
  * @param {string} [p.failureNote] - what the verifier found unmet
  * @param {string} [p.idRule]
  * @param {{lens: string, signals?: string[], guidance: string}|null} [p.diagnosis] - dual-lens failure classification
+ * @param {Array<{step: string, task: string}>} [p.completedTasks] - tasks in this checkpoint that already succeeded before a later task failed
  * @returns {string}
  */
-export function singleCheckpointInstruction({ target, skillDoc = '', capabilityMap: map = '', failureNote = '', idRule = '', diagnosis = null }) {
+export function singleCheckpointInstruction({ target, skillDoc = '', capabilityMap: map = '', failureNote = '', idRule = '', diagnosis = null, completedTasks = [] }) {
   return [
     '[PLAN STRUCTURING — SINGLE CHECKPOINT]',
     'Structure the TASKS for exactly one checkpoint. Do not re-plan the mission and do',
@@ -575,6 +576,14 @@ export function singleCheckpointInstruction({ target, skillDoc = '', capabilityM
       diagnosis.signals?.length ? `Signals: ${diagnosis.signals.join(', ')}` : '',
       diagnosis.guidance || '',
     ].filter(Boolean).join('\n') : '',
+    '',
+    Array.isArray(completedTasks) && completedTasks.length > 0 ? [
+      '## Tasks that already SUCCEEDED in this checkpoint (workspace files persist on disk)',
+      ...completedTasks.map((c) => `- Step ${c.step}: ${toStr(c.task)}`),
+      'Any evidence files or artifacts these tasks wrote to the mission working tree are STILL ON DISK.',
+      'If the checkpoint failed only because a later task timed out or errored (not because earlier evidence was wrong),',
+      'plan tasks that verify and build on the existing files rather than re-running finished probes from scratch.',
+    ].join('\n') : '',
     '',
     // A checklist, not a narrative. The verifier reports one bullet per unmet clause; a re-plan once
     // tasked only one of two clauses, and with the criteria pinned it failed the same way three times.

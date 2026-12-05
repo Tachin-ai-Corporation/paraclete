@@ -138,8 +138,9 @@ If any command returned an error or did not produce the expected result, the sta
 PARTIAL, never SUCCESS. SUCCESS means every action completed without error and the acceptance criteria
 are met.
 
-Keep the text concise, under about 2,000 words. For a larger deliverable, write it to a file and
-summarize it.
+Keep the text concise, under about 2,000 words. For a larger deliverable, write it to a file in the
+mission working tree and return a concise structured summary (exact file paths, key verified findings,
+claims bin, and status) rather than repeating the file's contents in your final response.
 
 ## Two paths of evidence
 
