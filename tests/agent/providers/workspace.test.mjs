@@ -99,6 +99,14 @@ describe('failures in plain words', () => {
     const legacy = await failure(googleError(403, 'insufficientPermissions', 'Insufficient Permission'), {}, 'calendar');
     assert.equal(legacy.kind, 'scope');
     assert.match(legacy.message, /auth\/calendar/);
+
+    const customScope = session(fakeGoogle([['GET', /.*/, () => grpcError(403, 'PERMISSION_DENIED', 'Request had insufficient authentication scopes.', 'ACCESS_TOKEN_SCOPE_INSUFFICIENT')]]).fetch);
+    const customErr = await customScope.request('gmail', 'GET', '/gmail/v1/users/me/settings/delegates', {
+      scopes: ['https://www.googleapis.com/auth/gmail.settings.sharing'],
+      about: { what: 'shared mailbox access' },
+    }).then(() => assert.fail('expected a failure'), (e) => e);
+    assert.match(customErr.message, /gmail\.settings\.sharing/);
+    assert.doesNotMatch(customErr.message, /gmail\.readonly/);
   });
 
   test('401 is the credentials, with the scope the grant may lack', async () => {
