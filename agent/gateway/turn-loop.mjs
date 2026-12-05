@@ -107,13 +107,22 @@ function isRateLimited(err) {
     || String(err?.message || '').includes('429') || String(err?.message || '').includes('RESOURCE_EXHAUSTED');
 }
 
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  const err = new Error(signal.reason instanceof Error ? signal.reason.message : String(signal.reason || 'turn aborted'));
+  err.name = 'AbortError';
+  throw err;
+}
+
 /** fn, retried with exponential backoff and jitter on rate limits only. */
-function retrying({ maxRetries, baseDelayMs }, sleep, logger) {
+function retrying({ maxRetries, baseDelayMs }, sleep, logger, signal) {
   return async function callWithRetry(fn, label) {
     for (let attempt = 0; ; attempt++) {
+      throwIfAborted(signal);
       try {
         return await fn();
       } catch (err) {
+        throwIfAborted(signal);
         if (!isRateLimited(err) || attempt >= maxRetries) throw err;
         const delay = baseDelayMs * 2 ** attempt + Math.random() * Math.min(1000, baseDelayMs);
         logger('INFO', `${label}: rate limited, retrying in ${Math.round(delay)}ms (attempt ${attempt + 1}/${maxRetries})`);
@@ -264,6 +273,7 @@ export async function runTurn({
   affinityKey = '',
   settings,
   resume,
+  signal,
   logger = defaultLogger,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   now = Date.now,
@@ -304,20 +314,22 @@ export async function runTurn({
     const blocks = [...systemBlocks];
     if (toolSet && skillCatalog) blocks[0] = (blocks[0] || '') + skillCatalog;
     const sysBlocks = blocks.filter((b) => typeof b === 'string' && b.length > 0);
-    const callWithRetry = retrying(cfg.retry, sleep, logger);
+    const callWithRetry = retrying(cfg.retry, sleep, logger, signal);
 
     stepper = provider === PROVIDERS.anthropic
       ? createAnthropicStepper({
         client, modelId, systemBlocks: sysBlocks, tools: toolSet, maxTokens, temperature,
-        anthropic: cfg.anthropic, sessionCacheBoundary, affinityKey, callWithRetry, logger,
+        anthropic: cfg.anthropic, sessionCacheBoundary, affinityKey, callWithRetry, signal, logger,
       })
       : createGoogleStepper({
         client, modelId, systemText: sysBlocks.join('\n\n'), tools: toolSet, maxTokens, temperature, topP,
-        forceToolCall, gemini: cfg.gemini, toolImages: cfg.images.geminiPlacement, callWithRetry, logger, now,
+        forceToolCall, gemini: cfg.gemini, toolImages: cfg.images.geminiPlacement, callWithRetry, signal, logger, now,
       });
 
     while (step < maxSteps) {
+      throwIfAborted(signal);
       const out = await stepper.call(history, step);
+      throwIfAborted(signal);
       addUsage(usage, out.usage, stepper.provider);
       // A model's own text never carries a working tool-log marker: only the gateway writes the log.
       text = appendStepText(text, quoteToolLogMarkers(out.text));
@@ -338,6 +350,7 @@ export async function runTurn({
       let terminalTool = null;
 
       for (let idx = 0; idx < out.calls.length; idx++) {
+        throwIfAborted(signal);
         const raw = out.calls[idx];
         const call = {
           id: assignCallId(raw, history, stepper.provider, executedCalls),
@@ -427,7 +440,7 @@ export async function runTurn({
   // A stopped loop already holds the results the model needs. Give it one tool-less step to answer
   // from them (with no tools it cannot loop again), keeping the tool log. Any failure keeps the stop
   // message.
-  if (guard.terminated && cfg.loopGuard.synthesize && stepper?.synthesize) {
+  if (guard.terminated && cfg.loopGuard.synthesize && stepper?.synthesize && !signal?.aborted) {
     try {
       const out = await stepper.synthesize([...history, { role: 'user', content: SYNTHESIZE_PROMPT }]);
       addUsage(usage, out.usage, stepper.provider);
@@ -466,6 +479,7 @@ export async function runTurnWithFallback({ fallbackModel, ...opts }) {
   try {
     return await runTurn(opts);
   } catch (err) {
+    if (opts.signal?.aborted || err?.name === 'AbortError') throw err;
     if (!fallbackModel || fallbackModel === opts.model) throw err;
     const resume = err.turnState;
     const logger = opts.logger || defaultLogger;

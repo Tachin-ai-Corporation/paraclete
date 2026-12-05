@@ -269,7 +269,7 @@ export function readAnthropicStep(response) {
  */
 export function createAnthropicStepper({
   client, modelId, systemBlocks, tools, maxTokens, temperature, anthropic,
-  sessionCacheBoundary = 0, affinityKey = '', callWithRetry, logger,
+  sessionCacheBoundary = 0, affinityKey = '', callWithRetry, signal, logger,
 }) {
   const anthropicTools = tools
     ? Object.values(tools).map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }))
@@ -307,8 +307,9 @@ export function createAnthropicStepper({
         ...(takesTemperature ? { temperature } : {}),
       };
       logger('INFO', `calling Claude ${modelId} (step ${step})`);
+      const reqOpts = signal ? { ...(requestOptions || {}), signal } : requestOptions;
       const response = await callWithRetry(async () => {
-        const stream = client.messages.stream(params, requestOptions);
+        const stream = client.messages.stream(params, reqOpts);
         return stream.finalMessage();
       }, `Claude ${modelId} step ${step}`);
       return readAnthropicStep(response);

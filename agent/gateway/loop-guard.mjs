@@ -20,8 +20,8 @@ export const DEFAULT_LOOP_GUARD = Object.freeze({
   duplicateTerminate: 4,
   errorNudge: 5,
   errorTerminate: 8,
-  semanticNudge: 8,
-  semanticTerminate: 16,
+  semanticNudge: 18,
+  semanticTerminate: 32,
 });
 
 const ERROR_PATTERNS = ['ERROR:', 'No such file', 'command not found', 'Permission denied', 'not found', 'ENOENT'];

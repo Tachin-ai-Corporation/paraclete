@@ -232,7 +232,7 @@ export function createArchivalSweeper(deps) {
       let staleApprovalCount = 0;
       const pendingApprovals = (await firestoreQuery(COLLECTIONS.approvals, [
         { field: 'status', op: 'EQUAL', value: { stringValue: 'pending' } },
-      ])) || [];
+      ], { noOrderBy: true, limit: 200 })) || [];
       for (const apr of pendingApprovals) {
         if (!apr?.id || !apr.envelopeId) continue;
         const mission = await firestoreRead(COLLECTIONS.work, apr.envelopeId);

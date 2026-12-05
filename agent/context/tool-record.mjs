@@ -138,13 +138,15 @@ export function buildToolLog(toolCalls, policy = DEFAULT_RECORD_POLICY) {
   const large = [];
   const lines = (toolCalls || []).map((tc, seq) => {
     const name = tc.toolName || tc.name || 'tool';
-    const args = argsString(name, tc.args, policy);
-    const result = resultString(tc.result);
+    const rawArgs = argsString(name, tc.args, policy);
+    const rawResult = resultString(tc.result);
+    const args = quoteToolLogMarkers(rawArgs);
+    const result = quoteToolLogMarkers(rawResult);
     const head = `[TOOL] ${name}(${args}) → `;
     if (result.length <= policy.verbatim_chars) return head + result;
     if (tc.referenceOnly) return head + excerpt(result, policy.verbatim_chars);
-    large.push({ seq, tool: name, args, result, chars: result.length });
-    return `${head}${largeHeader(seq, result.length)}\n${excerpt(result, policy.verbatim_chars)}\n${largeFooter(seq)}`;
+    large.push({ seq, tool: name, args: rawArgs, result: rawResult, chars: rawResult.length });
+    return `${head}${largeHeader(seq, rawResult.length)}\n${excerpt(result, policy.verbatim_chars)}\n${largeFooter(seq)}`;
   });
   return { log: lines.join('\n'), large };
 }
@@ -278,7 +280,8 @@ export async function expandToolResults(text, { read, budget }) {
   let out = '';
   let cursor = 0;
   for (const b of chosen.filter((c) => typeof c.full === 'string' && c.full).sort((x, y) => x.at - y.at)) {
-    out += src.slice(cursor, b.at) + `[full result, ${b.full.length} chars — ${b.ref}]\n${b.full}`;
+    const safeFull = quoteToolLogMarkers(b.full);
+    out += src.slice(cursor, b.at) + `[full result, ${b.full.length} chars — ${b.ref}]\n${safeFull}`;
     cursor = b.bodyEnd;
   }
   return out + src.slice(cursor);

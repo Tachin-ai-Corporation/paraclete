@@ -134,19 +134,33 @@ export function createGatewayServer({
       if (!authorized(req)) return unauthorized(res);
       requestCount++;
       const rid = requestCount;
+      const ac = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded && !ac.signal.aborted) ac.abort(new Error('client disconnected'));
+      };
+      res.on('close', onClose);
       try {
-        return sendJson(res, 200, await handleCompletions(await readJson(req, maxBodyBytes), rid));
+        const body = await readJson(req, maxBodyBytes);
+        const reply = await handleCompletions(body, rid, ac.signal);
+        if (ac.signal.aborted || res.writableEnded) return;
+        return sendJson(res, 200, reply);
       } catch (err) {
+        if (ac.signal.aborted || res.writableEnded) {
+          if (!err.logged) log('WARN', `#${rid} client disconnected; turn aborted`);
+          return;
+        }
         const code = Number.isInteger(err.statusCode) ? err.statusCode : 500;
         if (!err.logged) log('ERROR', `#${rid} ${err.message}`);
         return sendJson(res, code, { error: { message: err.message, type: 'gateway_error', code } });
+      } finally {
+        res.off('close', onClose);
       }
     }
 
     return sendJson(res, 404, { error: { message: 'not found' } });
   }
 
-  async function handleCompletions(body, rid) {
+  async function handleCompletions(body, rid, signal) {
     const {
       model: route,
       messages = [],
@@ -229,12 +243,23 @@ export function createGatewayServer({
         sessionCacheBoundary,
         affinityKey: `gateway-${organId}-${process.pid}`,
         settings,
+        signal,
         logger: log,
         now,
         ...(sleep ? { sleep } : {}),
       });
     } catch (e) {
       const durationMs = Math.max(0, now() - turnStart);
+      if (signal?.aborted) {
+        log('WARN', `#${rid} client disconnected; turn aborted after ${durationMs}ms`, {
+          event: 'organ_turn',
+          status: 'aborted',
+          organ: organId,
+          duration_ms: durationMs,
+        });
+        e.logged = true;
+        throw e;
+      }
       log('ERROR', `#${rid} ${e.message}`, {
         event: 'organ_turn',
         status: 'error',

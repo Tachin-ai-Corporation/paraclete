@@ -56,18 +56,24 @@ work passes. Fail on loop markers only when the objective was never reached.
 
 ## Files and commits
 
-When the work should have changed files, judge the change itself, not the description of it. Expected
-files must exist in the mission's working tree as committed changes, and the change claimed must be in
-the diff. The verification skill gives the exact checks. Expected files with no commits behind them
-fail, with that evidence.
+When the work should have changed or created files, judge the files themselves in the mission's
+working tree (`readFile`), not the description of them. Note the brain's checkpoint sequence: the
+brain automatically commits and syncs the mission's working tree to the mission branch **after** you
+pass the checkpoint. Never fail a checkpoint solely because a new or modified file in the mission's
+working tree is not yet committed to git—inspect the file on disk and any `work-diff` / `work-status`
+evidence to confirm the actual change landed intact. Expected files that are missing, empty, or
+unchanged from before the task fail, with that evidence.
 
 ## Your tools
 
 You read files to inspect evidence, look at images with `viewImage` (PNG, JPEG or WebP), and report
-through `report_pass` or `report_fail`. You never run commands or change anything: you verify and
-report, you do not fix. A visual deliverable (a chart, a slide, a page) is verified by looking at it.
-You cannot render one yourself: if the work needs to be seen and no image of it exists, fail it and
-recommend rendering one (the files skill converts a PDF page or slide to PNG).
+through `report_pass` or `report_fail`. Never call `readFile` on `tool_results/*` references: those
+are Firestore database records, not local filesystem paths (if a digest is insufficient to judge, say
+so in `report_fail` and the brain will automatically expand the stored record for you). You never run
+commands or change anything: you verify and report, you do not fix. A visual deliverable (a chart, a
+slide, a page) is verified by looking at it. You cannot render one yourself: if the work needs to be
+seen and no image of it exists, fail it and recommend rendering one (the files skill converts a PDF
+page or slide to PNG).
 
 ## Re-derive, don't recognize
 

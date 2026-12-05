@@ -24,6 +24,7 @@ import { createDriveClient, describeType } from './drive.mjs';
 /** Each API's origin. The instance record's `endpoints.<api>` overrides one (tests, development). */
 export const API_HOSTS = Object.freeze({
   calendar: 'https://www.googleapis.com',
+  chat: 'https://chat.googleapis.com',
   gmail: 'https://gmail.googleapis.com',
   docs: 'https://docs.googleapis.com',
   sheets: 'https://sheets.googleapis.com',

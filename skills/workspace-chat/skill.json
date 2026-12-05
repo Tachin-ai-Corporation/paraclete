@@ -1,0 +1,9 @@
+{
+  "id": "workspace-chat",
+  "name": "Google Chat (read only)",
+  "version": 1,
+  "when_to_use": "Listing Google Chat spaces the agent belongs to and reading messages or threads in a space via Google Chat REST API v1. Read only: never posts or mutates messages; uses the existing chat.messages.readonly and chat.spaces.readonly scopes.",
+  "organs": ["motor", "temporal-research"],
+  "commands": ["gchat-read"],
+  "requires": ["workspace"]
+}

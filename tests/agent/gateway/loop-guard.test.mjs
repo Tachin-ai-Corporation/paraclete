@@ -39,11 +39,12 @@ describe('LoopGuard', () => {
     assert.equal(h.consecutiveErrors, 0);
   });
 
-  it('stops a tool called many times with varying arguments', () => {
+  it('stops a tool called many times with varying arguments, while allowing normal 16-call multi-system runs', () => {
     const g = new LoopGuard();
-    const actions = run(g, Array.from({ length: 16 }, (_, i) => ['search', { q: i }, `result ${i}`]));
-    assert.equal(actions[7], 'nudge');
-    assert.equal(actions[15], 'terminate');
+    const actions = run(g, Array.from({ length: 32 }, (_, i) => ['search', { q: i }, `result ${i}`]));
+    assert.equal(actions[15], 'ok', '16 varied calls should not prematurely stop an investigation');
+    assert.equal(actions[17], 'nudge');
+    assert.equal(actions[31], 'terminate');
     assert.match(g.check('search', { q: 'z' }, 'r').action, /terminate/);
   });
 

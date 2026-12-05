@@ -295,7 +295,7 @@ async function geminiCachedContent(ai, { modelId, systemText, googleTools, ttlSe
  */
 export function createGoogleStepper({
   client, modelId, systemText, tools, maxTokens, temperature, topP, forceToolCall = false,
-  gemini, toolImages, callWithRetry, logger, now,
+  gemini, toolImages, callWithRetry, signal, logger, now,
 }) {
   const googleTools = toGoogleTools(tools);
   // An organ whose every valid answer is a function call (the verifier's report_pass / report_fail)
@@ -332,6 +332,7 @@ export function createGoogleStepper({
           config: {
             ...(cachedContentName ? { cachedContent: cachedContentName } : inlinePrefix()),
             ...(toolConfig ? { toolConfig } : {}),
+            ...(signal ? { abortSignal: signal } : {}),
             temperature,
             maxOutputTokens: maxTokens,
             topP,
@@ -359,6 +360,7 @@ export function createGoogleStepper({
         contents: toGoogleContents(history, { modelId, toolImages }),
         config: {
           ...(systemText ? { systemInstruction: systemText } : {}),
+          ...(signal ? { abortSignal: signal } : {}),
           temperature,
           maxOutputTokens: maxTokens,
           topP,

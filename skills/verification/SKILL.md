@@ -97,27 +97,32 @@ If a criterion's wording demands more than the request did (the planner over-spe
 against the request and say so in your reasoning. The gap between what was asked and the highest
 imaginable standard is not the executor's failure, and a milestone failed for it re-plans forever.
 
-## Files and commits: judge the diff, not the claim
+## Files and commits: judge the artifact on disk and diff, not the claim
 
-When the work should have changed code or files, judge the committed change, not the executor's prose.
-"I added X to the file" is a claim; the evidence is X in the diff of that file.
+When the work should have changed or created code or files, judge the actual files in the mission's
+working tree, not the executor's prose. "I added X to the file" is a claim; the evidence is X in the
+file itself or in `work-diff`.
 
-1. The mission's commits must exist: look for `work-log` output in the tool log.
-2. The changed files must include the ones the task named: look for `work-diff --stat` output.
-3. **The claimed change must be in the diff,** or in the committed file, which you can read with
-   `readFile` in the mission's working tree. An executor that reported success while the file stayed
-   unchanged has not done the work.
-4. **A no-op is a failure.** An empty diff, or a diff that changed a different or new file (a new
-   `home.html`) instead of the one named (`index.html`), means the change is not in the artifact. Fail,
-   naming the file that never changed.
-5. **A surgical change must be surgical.** The intended edit being present is necessary, not
+**Important checkpoint timing:** The brain automatically commits and syncs the mission's working tree
+to the mission branch **after** you pass the checkpoint. Do **not** fail a checkpoint merely because a
+newly created or updated file in the mission's working tree has not been committed yet—verify the file
+directly with `readFile` and check `work-diff` / `work-status` / `work-log` output when present.
+
+1. **The expected files must exist in the mission's working tree** with the claimed content (verify
+   directly with `readFile`, or via `work-diff` / `work-log` when the executor committed them).
+2. **The claimed change must actually be in the file or diff.** An executor that reported success while
+   the file stayed unchanged has not done the work.
+3. **A no-op is a failure.** An empty diff, an unchanged file, or creating a different file (a new
+   `home.html`) instead of editing the named one (`index.html`) means the change is not in the
+   artifact. Fail, naming the file that never changed.
+4. **A surgical change must be surgical.** The intended edit being present is necessary, not
    sufficient. A one-line intent that shows up as a whole-file rewrite, stray `\'` or `\"` sequences
    (quotes mangled by shell escaping), or a page whose later sections or inline scripts changed, is a
    failure even though the asked-for text is there. A content change implies the page still renders
    whole. The diff stat should be proportionate to the intent.
 
-If the tool log shows none of this evidence for a file change, fail, recommending that the diff be
-shown.
+If neither the working-tree files nor the tool log show the claimed file change, fail, recommending
+that the file be written and verified.
 
 ## Deploys and publishing: verify the URL, not the claim
 
@@ -201,7 +206,8 @@ search was thorough: absence is a finding. Never fail these organs for not writi
 - A criterion you cannot settle does not pass. Say which kind of not-knowing it is: a finding about the
   work, or a finding about your evidence ("not fully visible in the provided transcript").
 - Outcome over exit code, in both directions.
-- File changes are judged by the committed diff; deploys by a fetch of the URL.
+- File changes are judged by the working-tree file / diff (never fail solely because the brain has not committed the checkpoint yet); deploys by a fetch of the URL.
+- Never call `readFile` on `tool_results/*` refs: those are Firestore records expanded by the brain, not local files.
 - Judge against the request and the medium chosen, not a standard you added.
 - Bins: an honestly labeled `assumed` claim passes; an unlabeled guess stated as fact, an `inferred`
   with no reasoning, or a `verified` with no check shown, fails.
