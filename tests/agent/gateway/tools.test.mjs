@@ -401,6 +401,40 @@ describe('toolsets', () => {
   });
 });
 
+describe('editFile and execFailure timeout accuracy', () => {
+  it('editFile surgically replaces a unique match, supports replaceAll, and enforces writable roots', async () => {
+    const { tools } = registry();
+    const file = join(dir, 'report.md');
+    await tools.writeFile.execute({ path: file, content: 'alpha\nbeta\nbeta\ngamma\n' });
+
+    const unique = await tools.editFile.execute({ path: file, oldText: 'alpha', newText: 'ALPHA' });
+    assert.match(unique.result, /replaced 1 occurrence/);
+    assert.equal((await tools.readFile.execute({ path: file })).result, 'ALPHA\nbeta\nbeta\ngamma\n');
+
+    const ambiguous = await tools.editFile.execute({ path: file, oldText: 'beta', newText: 'BETA' });
+    assert.match(ambiguous.error, /matched 2 places/);
+
+    const all = await tools.editFile.execute({ path: file, oldText: 'beta', newText: 'BETA', replaceAll: true });
+    assert.match(all.result, /replaced 2 occurrences/);
+    assert.equal((await tools.readFile.execute({ path: file })).result, 'ALPHA\nBETA\nBETA\ngamma\n');
+
+    const missing = await tools.editFile.execute({ path: file, oldText: 'delta', newText: 'DELTA' });
+    assert.match(missing.error, /oldText not found/);
+
+    const refused = await tools.editFile.execute({ path: join(dir, '..', 'outside.txt'), oldText: 'a', newText: 'b' });
+    assert.match(refused.error, /^REFUSED:/);
+  });
+
+  it('runCommand does not misclassify a fast child error mentioning "timed out" as a shell timeout', async () => {
+    const { tools } = registry();
+    const r = await tools.runCommand.execute({
+      command: `node -e "console.error('upstream HTTP fetch timed out after 500ms'); process.exit(1)"`,
+    });
+    assert.match(r.error, /^ERROR: command exited with code 1:/);
+    assert.doesNotMatch(r.error, /ERROR: command timed out after/);
+  });
+});
+
 describe('splitCommandLine: argv without a shell', () => {
   it('groups quotes and expands nothing', () => {
     assert.deepEqual(

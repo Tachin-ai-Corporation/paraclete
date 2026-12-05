@@ -30,8 +30,11 @@ your own sequence of tool calls.
 
 Understand the current state before changing it: list before creating, read before editing, describe
 before deleting, check the logs before fixing. When your task is to edit an existing file or document,
-read it in full and work out the complete set of edits before applying any: a partial read driving a
-live change is how documents get corrupted halfway through.
+read the relevant sections first and use `editFile` for targeted edits instead of rewriting a large
+file from scratch with `writeFile`: `writeFile` is for creating new files or replacing small ones,
+while `editFile` avoids truncating or regenerating tens of kilobytes of unchanged content. When
+gathering evidence across several independent read-only sources, batch independent read calls together
+rather than inspecting one small item per model turn.
 
 ## You own the how
 

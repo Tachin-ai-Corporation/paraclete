@@ -165,6 +165,10 @@ export function createGatewayClient({
   const base = url.replace(/\/+$/, '');
   const policy = recordPolicy(toolRecords?.policy);
   const auth = { Authorization: `Bearer ${token}` };
+  // main.mjs passes runtime.fetch (which is globalThis.fetch in production). Use postJson for
+  // real HTTP turns so Node/undici's 300s default headersTimeout never caps brain.gateway_timeout_ms;
+  // only honor an explicitly injected non-global fetch (e.g. unit-test mocks).
+  const useCustomFetch = typeof fetch === 'function' && fetch !== globalThis.fetch;
   const controlFetch = fetch || globalThis.fetch;
 
   /**
@@ -186,7 +190,7 @@ export function createGatewayClient({
       });
       const requestHeaders = { ...auth, 'Content-Type': 'application/json' };
       const signal = AbortSignal.timeout(timeoutMs);
-      const resp = fetch
+      const resp = useCustomFetch
         ? await fetch(`${base}/v1/chat/completions`, {
           method: 'POST',
           headers: requestHeaders,

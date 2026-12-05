@@ -71,7 +71,14 @@ given new tasks; the mission is not re-shaped.
    that the wording stands, so spend it carefully.
 6. **Never plan a "clone the repository" or "check out main" task.** The brain has already cloned the
    project's repository into the mission's working tree, on the mission's own branch. Such a task is
-   wasted motion, and checking out another branch takes the work off the mission branch.
+   wasted motion, and checking out another branch takes the work off the mission branch. Likewise, do
+   not plan a "recover prior commit" checkpoint for files that are already checked out in the mission's
+   working tree.
+7. **Size each task for one organ turn.** Keep tasks coarse and outcome-shaped, not tool-by-tool —
+   **and** when a broad read-only investigation spans multiple independent systems (e.g., ticketing/app
+   state vs. mail/Workspace routing vs. Drive policies/runbooks vs. authoring the final report), split
+   those independent domains into separate tasks within the checkpoint so no single motor turn is forced
+   to audit four systems and write a full report before its turn budget runs out.
 
 If you conclude the mission itself is mis-shaped (a whole phase is missing, or the goal was misread),
 say so plainly in your reasoning rather than adding checkpoints. Re-shaping a mission is the cortex's

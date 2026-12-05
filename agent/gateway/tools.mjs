@@ -39,7 +39,7 @@ export const DEFAULT_MEMORY_LIMITS = Object.freeze({
 });
 
 /** The tools of an organ that executes: a shell, files, directories, and eyes for images. */
-export const OPEN_TOOLSET = Object.freeze(['runCommand', 'readFile', 'writeFile', 'listDir', 'viewImage']);
+export const OPEN_TOOLSET = Object.freeze(['runCommand', 'readFile', 'writeFile', 'editFile', 'listDir', 'viewImage']);
 
 /**
  * The verifier reads evidence and reports a verdict; it changes nothing. It views images because a
@@ -293,7 +293,9 @@ export function createToolRegistry({
   /** The tool result for a command that did not complete. */
   function execFailure(tool, err, elapsed, brief) {
     const streams = commandStreams(err);
-    const timedOut = err.killed || err.signal === 'SIGTERM' || /timed?\s?out/i.test(err.message || '');
+    // Only report a shell timeout when Node's exec timeout actually killed the child process, not
+    // when a fast script's stderr happens to mention "timed out" (e.g. a 1s inner HTTP timeout).
+    const timedOut = err.killed === true || (err.signal === 'SIGTERM' && elapsed >= limits.timeoutMs * 0.5);
     if (timedOut) {
       logger('WARN', `${tool} TIMEOUT ${elapsed}ms (limit ${limits.timeoutMs}ms) → ${brief}`);
       return { error: cap(`ERROR: command timed out after ${Math.round(elapsed / 1000)}s (limit ${Math.round(limits.timeoutMs / 1000)}s): ${brief}\n`
@@ -423,6 +425,54 @@ export function createToolRegistry({
     },
   };
 
+  const editFile = {
+    name: 'editFile',
+    description: `Surgically replace exact text inside an existing file without rewriting the whole file. Prefer editFile over writeFile when updating existing documents or code. Writable directories: ${roots.join(', ')}.`,
+    schema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute or workspace-relative file path' },
+        oldText: { type: 'string', description: 'Exact existing text to find (must match verbatim, including whitespace)' },
+        newText: { type: 'string', description: 'Replacement text (may be empty string to delete oldText)' },
+        replaceAll: { type: 'boolean', description: 'Optional. Replace every occurrence instead of requiring a single unique match (default: false)' },
+      },
+      required: ['path', 'oldText', 'newText'],
+    },
+    execute: async ({ path, oldText, newText, replaceAll = false }) => {
+      const target = resolvePath(String(path ?? ''));
+      if (!isWithinRoots(target, roots)) {
+        return { error: `REFUSED: '${path}' is outside the writable directories (${roots.join(', ')}). Installed code and organ prompts are read-only.` };
+      }
+      const needle = typeof oldText === 'string' ? oldText : String(oldText ?? '');
+      const replacement = typeof newText === 'string' ? newText : String(newText ?? '');
+      if (!needle) return { error: 'ERROR: oldText must be a non-empty string' };
+      try {
+        const raw = readFileSync(target);
+        if (limits.binaryGuard) {
+          const binary = sniffBinary(raw);
+          if (binary) return { error: `REFUSED: '${path}' is a ${binary.kind} file, not text.` };
+        }
+        const current = raw.toString('utf8');
+        const parts = current.split(needle);
+        const matches = parts.length - 1;
+        if (matches === 0) {
+          return { error: `ERROR: oldText not found in ${path}. Read the relevant lines with readFile first and copy oldText verbatim.` };
+        }
+        if (matches > 1 && !replaceAll) {
+          return { error: `ERROR: oldText matched ${matches} places in ${path}. Include more surrounding lines so oldText is unique, or set replaceAll: true.` };
+        }
+        const updated = replaceAll
+          ? parts.join(replacement)
+          : `${parts[0]}${replacement}${parts.slice(1).join(needle)}`;
+        writeFileSync(target, updated, 'utf8');
+        const count = replaceAll ? matches : 1;
+        return { result: `Edited ${path}: replaced ${count} occurrence${count === 1 ? '' : 's'} (${current.length} -> ${updated.length} bytes)` };
+      } catch (err) {
+        return { error: `ERROR: ${err.message}` };
+      }
+    },
+  };
+
   const listDir = {
     name: 'listDir',
     description: 'List directory contents.',
@@ -453,6 +503,7 @@ export function createToolRegistry({
     runCommand,
     readFile,
     writeFile,
+    editFile,
     listDir,
     viewImage: imageTool({ resolvePath, limits, logger }),
     report_pass: reportPass,

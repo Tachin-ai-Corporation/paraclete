@@ -322,6 +322,7 @@ export function createGatewayServer({
   });
   // Long-running multi-step organ turns stay open until the caller's timeout or disconnect aborts them.
   server.timeout = 0;
+  server.requestTimeout = 0;
   return server;
 }
 

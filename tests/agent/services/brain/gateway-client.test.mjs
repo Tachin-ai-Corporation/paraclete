@@ -110,6 +110,18 @@ test('callAgent: a turn past its time is a timeout, whose outcome is unknown, no
   }
 });
 
+test('callAgent: passing fetch=globalThis.fetch (as brain main.mjs does) still routes turns over node:http without undici headersTimeout', async () => {
+  const gw = await startFakeGateway({ respond: () => 'via-postJson' });
+  try {
+    const client = createGatewayClient({ url: gw.url, token: gw.token, fetch: globalThis.fetch, timeoutMs: 2000 });
+    const r = await client.callAgent('motor', { instruction: 'x' });
+    assert.equal(r.success, true);
+    assert.equal(r.output, 'via-postJson');
+  } finally {
+    await gw.stop();
+  }
+});
+
 test('callAgent: an injected fetch that throws UND_ERR_HEADERS_TIMEOUT or UND_ERR_BODY_TIMEOUT is classified as timedOut', async () => {
   for (const code of ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']) {
     const client = createGatewayClient({
