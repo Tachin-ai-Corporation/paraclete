@@ -196,8 +196,10 @@ describe('cancelling work that can no longer progress', () => {
       ['apr-superseded', { id: 'apr-superseded', envelopeId: 'w-live-m', status: 'pending', _processed: false }],
       ['apr-live', { id: 'apr-live', envelopeId: 'w-live-m', status: 'pending', _processed: false }],
     ]);
+    const approvalQueryOpts = [];
     const sweeper = createArchivalSweeper({
-      firestoreQuery: async (collection, filters) => {
+      firestoreQuery: async (collection, filters, opts) => {
+        if (collection === COLLECTIONS.approvals) approvalQueryOpts.push(opts);
         const status = filters.find((f) => f.field === 'status').value.stringValue;
         const src = collection === COLLECTIONS.approvals ? aprDocs : workDocs;
         return [...src.values()].filter((d) => d.status === status).map((d) => ({ ...d }));
@@ -223,6 +225,7 @@ describe('cancelling work that can no longer progress', () => {
     assert.equal(aprDocs.get('apr-superseded').status, 'rejected');
     assert.equal(aprDocs.get('apr-superseded')._processed, true);
     assert.equal(aprDocs.get('apr-live').status, 'pending');
+    assert.equal(approvalQueryOpts[0]?.noOrderBy, true, 'pending approvals query avoids composite index requirement');
   });
 });
 

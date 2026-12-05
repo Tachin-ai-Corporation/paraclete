@@ -123,13 +123,15 @@ that no tool can do what the mission needs, that is a question for a person (the
 built or granted), not a criterion about trying again. Turning "I cannot do this" into "the agent works
 out how to do this" is how an impossible mission acquires a checkpoint it can pass.
 
-**A criterion must not require a state that exists only when the mission completes,** above all a
-commit "on main". The organs commit to the mission's own branch; the brain merges that branch into
-`main` only when the mission completes, and a push to `main` from inside the mission is refused. A
-criterion such as "the change is on the main branch" can never be met from inside the mission: the
-organ makes the edit correctly and then fails its own criterion. Write the deliverable as its content,
-committed: "index.html contains the new headline, committed to the mission branch". A later deploy
-checkpoint reads the mission's working tree, which already holds the edit.
+**A criterion must not require a state that exists only after the checkpoint or mission completes,**
+above all a commit "on main" or "committed to the mission branch". The brain automatically commits
+the mission's working tree to the mission branch **after** the cerebellum passes each checkpoint, and
+merges that branch into `main` only when the mission completes (a push to `main` from inside the
+mission is refused). Requiring "committed to the mission branch" inside a checkpoint's acceptance
+criteria creates a Catch-22 where the verifier fails valid files before the brain commits them. State
+the deliverable by its file and content in the mission's working tree: "`index.html` in the mission's
+working tree contains the new headline". A later deploy checkpoint reads the mission's working tree,
+which already holds the edit.
 
 ### Simplicity first
 

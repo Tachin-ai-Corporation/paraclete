@@ -221,6 +221,40 @@ test('a synthesis the verifier failed cannot be repeated: the move is turned int
   }
 });
 
+test('a self-unblock check allows one checkpoint_plan attempt to recover, and blocks only if a second plan stalls', async () => {
+  let motorCalls = 0;
+  const t = await startBrain({
+    respond: organScript({
+      decisions: [
+        { action: 'checkpoint_plan', goal: 'Gather evidence' },
+        { action: 'synthesize_with_failure', failure_summary: 'First pass failed', synthesis: 'Partial findings' },
+        { action: 'checkpoint_plan', goal: 'Finish report from gathered evidence' },
+        { action: 'synthesize', synthesis: 'Recovered and completed.' },
+      ],
+      task: () => {
+        motorCalls++;
+        if (motorCalls === 1) return '## Step 1\n### Status\nFAILURE\nTimed out before writing report.';
+        return `## Step 1\n### Status\nSUCCESS\nWrote investigation-report.md.${toolLog(['[TOOL] writeFile({"path":"investigation-report.md"}) → wrote 500 bytes'])}`;
+      },
+      verify: (turn) => {
+        if (turn.user.includes('mission synthesis')) return verdict(true);
+        return motorCalls === 1 ? verdict(false, { reasoning: 'missing report' }) : verdict(true);
+      },
+    }),
+  });
+  try {
+    await t.brain.init();
+    await t.db.write(`${COLLECTIONS.work}/w-unblock`, missionDoc('w-unblock', 'queued'));
+    await drainRunner(t.brain);
+    const m = await t.read(`${COLLECTIONS.work}/w-unblock`);
+    assert.equal(m._swf_state, 'unblock_attempted');
+    assert.equal(m.status, 'complete', 'one self-unblock checkpoint_plan succeeded and completed the mission');
+    assert.ok(motorCalls >= 2, 'motor ran the self-unblock checkpoint_plan');
+  } finally {
+    await t.stop();
+  }
+});
+
 test('a session the gateway lost is reopened with the full context in the same turn', async () => {
   let t;
   t = await startBrain({

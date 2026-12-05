@@ -506,8 +506,13 @@ export function createEnvelopeRunner(deps) {
         if (fetched === 'fetched') continue; // decide again with the content in view
       }
 
-      // After a self-unblock attempt only a resolution may follow: a re-plan there is a stall.
-      if ((env._swf_state === 'awaiting_unblock' || env._swf_state === 'unblock_attempted') && action === 'checkpoint_plan') {
+      // One self-unblock checkpoint_plan is allowed when awaiting_unblock (as SELF_UNBLOCK_CHECK
+      // instructs); a second checkpoint_plan after an unblock attempt is a stall and ends as blocked.
+      if (env._swf_state === 'awaiting_unblock' && action === 'checkpoint_plan') {
+        log('INFO', `mission ${env.id}: running the one self-unblock checkpoint_plan attempt`);
+        env._swf_state = 'unblock_attempted';
+        await store.save(env);
+      } else if (env._swf_state === 'unblock_attempted' && action === 'checkpoint_plan') {
         log('WARN', `mission ${env.id}: checkpoint_plan after a self-unblock attempt; ending as blocked`);
         action = 'blocked';
         decision.action = 'blocked';

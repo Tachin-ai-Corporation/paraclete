@@ -73,6 +73,7 @@ account owns, and the commands that do check ownership first.
 | Skill | Organs | Commands | For |
 |---|---|---|---|
 | `workspace-calendar` | motor, temporal-research | `cal-list`, `cal-get`, `cal-freebusy`, `cal-create`, `cal-update` (here) | Calendars, people's free and busy times, and events on the agent's own calendar; invitations only for the people a request names, and never an answer to one |
+| `workspace-chat` | motor, temporal-research | `gchat-read` (here) | Listing Google Chat spaces and reading messages/threads via Google Chat REST API v1; read only |
 | `workspace-gmail` | motor, temporal-research | `gmail-search`, `gmail-get` (here) | Searching and reading the agent's own mailbox, and attachments into the mission; read only |
 | `workspace-docs` | motor, temporal-research | `docs-get`, `docs-create`, `docs-comment`, `docs-replace` (here) | Docs as Markdown or text, comments, new Docs from Markdown, and in-place edits of the agent's own Docs |
 | `workspace-sheets` | motor, temporal-research | `sheets-get`, `sheets-create`, `sheets-append`, `sheets-update` (here) | Sheets read cell by cell, new Sheets from CSV, and value writes into the agent's own Sheets |

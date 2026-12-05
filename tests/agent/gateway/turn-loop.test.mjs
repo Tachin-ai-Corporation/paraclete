@@ -114,6 +114,38 @@ describe('the tool log is the gateway\'s alone', () => {
     assert.match(out.text, /\[TOOL EXECUTION LOG \(quoted\)\]/);
     assert.equal(extractVerdict(out.text), 'FAIL');
   });
+
+  it('stops immediately on client disconnect abort without running remaining tools or falling back', async () => {
+    const ac = new AbortController();
+    let ranSecond = false;
+    const google = fakeGoogle([
+      geminiCalls([
+        { name: 'first', args: {} },
+        { name: 'second', args: {} },
+      ]),
+      geminiText('unreachable'),
+    ]);
+    const tools = {
+      first: {
+        name: 'first',
+        description: 'aborts',
+        schema: { type: 'object', properties: {} },
+        execute: async () => { ac.abort(new Error('client disconnected')); return { result: 'ok' }; },
+      },
+      second: {
+        name: 'second',
+        description: 'must not run',
+        schema: { type: 'object', properties: {} },
+        execute: async () => { ranSecond = true; return { result: 'bad' }; },
+      },
+    };
+    await assert.rejects(
+      () => runTurnWithFallback({ ...base, clients: { google }, model: GEMINI, fallbackModel: FLASH, messages: ask, tools, signal: ac.signal }),
+      (err) => err.name === 'AbortError' && /client disconnected/.test(err.message),
+    );
+    assert.equal(ranSecond, false, 'second tool never ran after abort');
+    assert.equal(google.requests.length, 1, 'fallback model was not called after client abort');
+  });
 });
 
 describe('a Claude tool turn', () => {
