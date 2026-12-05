@@ -46,7 +46,7 @@ describe('gmail-settings CLI: main', () => {
     assert.equal(io.out, `${USAGE}\n`);
   });
 
-  it('prints all sections in text and JSON, preserving accessible sections when delegates lacks scope', async () => {
+  it('prints all sections in text and JSON, preserving accessible sections when shared-access lacks scope', async () => {
     const gmail = stubGmail({
       listMailboxAccess: async () => { throw new Error('the domain-wide delegation grant does not include gmail.settings.sharing'); },
     });
@@ -66,13 +66,13 @@ describe('gmail-settings CLI: main', () => {
     assert.equal(data.sendAs.aliases.length, 1);
     assert.equal(data.forwarding.autoForwarding.enabled, true);
     assert.equal(data.filters.filters.length, 1);
-    assert.match(data.delegates.error, /gmail\.settings\.sharing/);
+    assert.match(data.sharedAccess.error, /gmail\.settings\.sharing/);
   });
 
   it('exits 1 when a specifically requested section is refused', async () => {
     const io = capture();
     const gmail = stubGmail({ listMailboxAccess: async () => { throw new Error('HTTP 403 insufficient scope'); } });
-    assert.equal(await main(['delegates'], { ...io, gmail }), 1);
+    assert.equal(await main(['shared-access'], { ...io, gmail }), 1);
     assert.match(io.err, /HTTP 403 insufficient scope/);
   });
 });

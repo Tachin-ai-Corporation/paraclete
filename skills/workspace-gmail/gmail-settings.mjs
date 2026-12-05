@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // skills/workspace-gmail/gmail-settings.mjs: the gmail-settings command. Reads the agent's own
 // Gmail mailbox routing and filter settings (send-as aliases, auto-forwarding, forwarding
-// addresses, filters, and optionally shared delegates). Read only. The Gmail calls are
+// addresses, filters, and optionally shared mailbox access). Read only. The Gmail calls are
 // agent/providers/workspace-gmail.mjs. Documented in skills/workspace-gmail/SKILL.md.
 
 import { pathToFileURL } from 'node:url';
@@ -9,8 +9,8 @@ import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createGmailClient } from '../../agent/providers/workspace-gmail.mjs';
 
-export const SECTIONS = Object.freeze(['all', 'send-as', 'forwarding', 'filters', 'delegates']);
-export const USAGE = 'Usage: gmail-settings [all|send-as|forwarding|filters|delegates] [--json]';
+export const SECTIONS = Object.freeze(['all', 'send-as', 'forwarding', 'filters', 'shared-access']);
+export const USAGE = 'Usage: gmail-settings [all|send-as|forwarding|filters|shared-access] [--json]';
 
 /**
  * @param {string[]} argv
@@ -102,14 +102,14 @@ function formatText(account, out) {
     }
   }
 
-  if (out.delegates) {
-    lines.push('', 'Delegates:');
-    if (out.delegates.error) {
-      lines.push(`  (unavailable: ${out.delegates.error})`);
-    } else if (!out.delegates.users.length) {
+  if (out.sharedAccess) {
+    lines.push('', 'Shared Mailbox Access:');
+    if (out.sharedAccess.error) {
+      lines.push(`  (unavailable: ${out.sharedAccess.error})`);
+    } else if (!out.sharedAccess.users.length) {
       lines.push('  (none)');
     } else {
-      for (const u of out.delegates.users) {
+      for (const u of out.sharedAccess.users) {
         lines.push(`  - ${u.email} (status=${u.verificationStatus})`);
       }
     }
@@ -171,10 +171,10 @@ export async function main(argv, deps = {}) {
       out.filters = r.ok ? { filters: r.data.filters } : { filters: [], error: r.error };
     }
 
-    if (wantAll || args.section === 'delegates') {
+    if (wantAll || args.section === 'shared-access') {
       const r = await safeSection(() => gmail.listMailboxAccess());
       if (!r.ok && !wantAll) return fail(r.error);
-      out.delegates = r.ok ? { users: r.data.users } : { users: [], error: r.error };
+      out.sharedAccess = r.ok ? { users: r.data.users } : { users: [], error: r.error };
     }
 
     if (args.json) {
