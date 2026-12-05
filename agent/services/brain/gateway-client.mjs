@@ -7,9 +7,52 @@
 // What to ask an organ, and what to do with the answer, belongs to the runner, the intake and the
 // actions. The HTTP contract is agent/gateway/README.md.
 
+import http from 'node:http';
+import https from 'node:https';
 import { completeToolLog, digestInstruction, recordPolicy, TOOL_RESULTS_COLLECTION } from '../../context/tool-record.mjs';
 import { toStr } from '../../providers/to-str.mjs';
 import { sharedFilesBlock } from '../../files/shared-files.mjs';
+
+/**
+ * Posts JSON over Node's built-in http/https client so long-running organ turns are governed only
+ * by `signal` (brain.gateway_timeout_ms) rather than Node's global fetch/undici 300s default
+ * headersTimeout.
+ */
+function postJson(urlStr, { headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const payload = Buffer.from(body, 'utf8');
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
+    const req = mod.request(parsed, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Length': String(payload.length), Connection: 'close' },
+      agent: false,
+      signal,
+      timeout: 0,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        finish(resolve, {
+          ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
+          status: res.statusCode || 0,
+          text: async () => raw,
+          json: async () => JSON.parse(raw),
+        });
+      });
+      res.on('error', (err) => finish(reject, err));
+    });
+    req.on('error', (err) => finish(reject, err));
+    req.end(payload);
+  });
+}
 
 /** Marks a gateway turn as the brain's own, not a person's chat turn. The gateway passes it through. */
 export const BRAIN_MARKER = '[BRAIN-ORCHESTRATED]';
@@ -107,7 +150,7 @@ export function renderTaskMessage(payload = {}, { missionDir } = {}) {
 export function createGatewayClient({
   url,
   token,
-  fetch = globalThis.fetch,
+  fetch = null,
   timeoutMs = 300_000, // default; callers pass the contracts value (brain.gateway_timeout_ms)
   temperatureFor = () => undefined,
   systemFor = () => [],
@@ -122,6 +165,7 @@ export function createGatewayClient({
   const base = url.replace(/\/+$/, '');
   const policy = recordPolicy(toolRecords?.policy);
   const auth = { Authorization: `Bearer ${token}` };
+  const controlFetch = fetch || globalThis.fetch;
 
   /**
    * One organ turn. Never throws: a transport failure comes back as { ok: false, error }.
@@ -135,16 +179,25 @@ export function createGatewayClient({
     const start = clock();
     const temperature = body.temperature ?? temperatureFor(organ);
     try {
-      const resp = await fetch(`${base}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: `brain/${organ}`,
-          ...body,
-          ...(temperature !== undefined ? { temperature } : {}),
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
+      const requestBody = JSON.stringify({
+        model: `brain/${organ}`,
+        ...body,
+        ...(temperature !== undefined ? { temperature } : {}),
       });
+      const requestHeaders = { ...auth, 'Content-Type': 'application/json' };
+      const signal = AbortSignal.timeout(timeoutMs);
+      const resp = fetch
+        ? await fetch(`${base}/v1/chat/completions`, {
+          method: 'POST',
+          headers: requestHeaders,
+          body: requestBody,
+          signal,
+        })
+        : await postJson(`${base}/v1/chat/completions`, {
+          headers: requestHeaders,
+          body: requestBody,
+          signal,
+        });
       const durationMs = clock() - start;
       if (!resp.ok) {
         const text = await resp.text().catch(() => '');
@@ -155,7 +208,11 @@ export function createGatewayClient({
       return { ok: true, status: resp.status, data, content: contentText(data.choices?.[0]?.message?.content), durationMs };
     } catch (e) {
       const durationMs = clock() - start;
-      const timedOut = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+      const timedOut = e?.name === 'TimeoutError'
+        || e?.name === 'AbortError'
+        || e?.code === 'ABORT_ERR'
+        || e?.cause?.code === 'UND_ERR_HEADERS_TIMEOUT'
+        || e?.cause?.code === 'UND_ERR_BODY_TIMEOUT';
       const error = timedOut
         ? `The operation timed out after ${Math.round(durationMs / 1000)}s`
         : `the gateway is unreachable: ${e?.cause?.message || e?.message || e}`;
@@ -276,7 +333,7 @@ export function createGatewayClient({
   /** Drops a session. Idempotent; a failure is left to the gateway's idle expiry. */
   async function closeSession(id) {
     try {
-      await fetch(`${base}/v1/sessions/${encodeURIComponent(id)}`, {
+      await controlFetch(`${base}/v1/sessions/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: auth,
         signal: AbortSignal.timeout(5000),
@@ -289,7 +346,7 @@ export function createGatewayClient({
   /** Whether the gateway answers at all. */
   async function ping() {
     try {
-      const resp = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
+      const resp = await controlFetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
       return resp.ok;
     } catch {
       return false;

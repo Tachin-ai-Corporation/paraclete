@@ -111,12 +111,22 @@ test('an answer resumes the mission that asked, and its next delivery starts afr
 
 test('a continue clears a blocker with the person\'s words; a finished mission gets a follow-up, never reopened', async () => {
   const { handlers, store } = setup();
-  await store.save(mission('w-b', 'blocked', { blocker: 'No access', blocked_at: '2026-10-17T11:30:00.000Z', _swf_state: 'unblock_attempted' }));
+  await store.save(mission('w-b', 'blocked', {
+    blocker: 'No access',
+    blocked_at: '2026-10-17T11:30:00.000Z',
+    _swf_state: 'unblock_attempted',
+    _replan_count: 3,
+    _failure_synthesis: 'Old failure summary',
+    _blocked_mislabel_averted: true,
+  }));
   await handlers.continueMission(await intakeDoc(intake('I shared the drive with you')), { continue_mission: 'w-b', instruction: 'Retry with access' });
   const b = await store.read('w-b');
   assert.equal(b.status, 'active');
   assert.equal(b.blocker, null);
   assert.equal(b._swf_state, null);
+  assert.equal(b._replan_count, 0);
+  assert.equal(b._failure_synthesis, null);
+  assert.equal(b._blocked_mislabel_averted, false);
   assert.equal(b.context_forward, '[UNBLOCKED] I shared the drive with you\n\n[REVISED INSTRUCTION] Retry with access');
 
   await store.save(mission('w-done', 'complete', { completed_at: '2026-10-17T11:40:00.000Z', output: 'Report v1 written', project_id: 'site' }));

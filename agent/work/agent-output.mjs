@@ -64,14 +64,40 @@ export function detectMotorFailure(output) {
  *   deploy once hit HTTP 404 and the mission still reported success).
  * @returns {boolean}
  */
+// Strips Markdown code blocks and inline code spans so quoting verbatim error text observed during
+// an investigation (e.g. `` `Error: PERMISSION_DENIED` ``) does not read as the motor declaring
+// its own task failed.
+function stripCodeSpans(text) {
+  return text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
+}
+
 export function isRecoveredToolError(output, { minAnswerChars = 200, requireActionRecovery = false } = {}) {
   const text = toStr(output);
   const logRe = /\[TOOL EXECUTION LOG\][\s\S]*?(?:\[END TOOL LOG\]|$)/;
   const logMatch = text.match(logRe);
   if (!logMatch) return false;                              // no tool log: any failure is the answer
   const answer = text.replace(new RegExp(logRe, 'g'), '').trim();
-  if (detectMotorFailure(answer).failed) return false;      // the answer itself declares failure
-  if (!detectMotorFailure(logMatch[0]).failed) return false; // the failure isn't in the tool log
+  const logFailed = detectMotorFailure(logMatch[0]).failed;
+  const unquotedAnswerFailed = detectMotorFailure(stripCodeSpans(answer)).failed;
+  const retried = toolLogShowsRetryRecovery(logMatch[0]);
+
+  if (!logFailed) {
+    // Large tool results may have been digested before this check runs, leaving the verbatim error
+    // only inside code-quoted evidence in the motor's substantive report. Let the cerebellum judge.
+    return !requireActionRecovery
+      && answer.length >= minAnswerChars
+      && detectMotorFailure(answer).failed
+      && !unquotedAnswerFailed;
+  }
+
+  if (unquotedAnswerFailed) {
+    // When the prose itself cites an error outside code quotes, only treat it as recovered if the
+    // task is not delivery-critical, produced a substantive deliverable, and the tool log proves
+    // the motor continued past the error with subsequent successful tool calls (e.g. an
+    // investigation that probed a restricted API, recorded the exact error, and kept working).
+    return !requireActionRecovery && answer.length >= minAnswerChars && retried;
+  }
+
   // Recovered when either a substantive deliverable sits outside the log (a discovery's prose
   // answer), or the tool log shows the motor retried past the failure: a non-failing tool call
   // after the last failing one means the failed command was superseded (an action task's
@@ -80,7 +106,7 @@ export function isRecoveredToolError(output, { minAnswerChars = 200, requireActi
   // against its criteria, so this only spares the wasteful hard-fail and re-plan. A
   // delivery-critical task never recovers on prose length alone, only on proven action recovery.
   if (!requireActionRecovery && answer.length >= minAnswerChars) return true;
-  return toolLogShowsRetryRecovery(logMatch[0]);
+  return retried;
 }
 
 /**

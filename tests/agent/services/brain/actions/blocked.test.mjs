@@ -55,3 +55,25 @@ test('a stop decided while planning, with nothing stated, says exactly that and 
   assert.match(calls.completions[0].blocker, /stopped while planning/);
   assert.equal(calls.completions[0].blockerType, 'other');
 });
+
+test('decision.reason is preserved as both output and blocker when cortex explains the block in reason', async () => {
+  const { deps, calls } = mockDeps();
+  const reason = 'Motor execution timed out waiting for headers; grant roles/run.viewer and retry.';
+  const failing = '[FAILED] the gateway is unreachable: Headers Timeout Error\n\n[AGENT OUTPUT]\n(no output)';
+  await handleBlocked(
+    ctx({ action: 'blocked', blocker_type: 'external', reason }, [{ agent: 'motor', step: '2.1', success: false, result: failing }]),
+    deps,
+  );
+  assert.equal(calls.completions[0].output, reason);
+  assert.equal(calls.completions[0].blocker, reason);
+  assert.equal(calls.completions[0].blockerType, 'external');
+});
+
+test('falls back to envelope._failure_synthesis when decision carries no blocker text', async () => {
+  const { deps, calls } = mockDeps();
+  await handleBlocked(
+    ctx({ action: 'blocked', blocker_type: 'external' }, [], { _failure_synthesis: 'Blocked after gateway failure; check logs.' }),
+    deps,
+  );
+  assert.equal(calls.completions[0].output, 'Blocked after gateway failure; check logs.');
+});

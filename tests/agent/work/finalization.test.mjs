@@ -111,6 +111,14 @@ describe('articulateBlocker', () => {
     assert.equal(r.detail, 'The calendar API rejected the token as expired.');
   });
 
+  it('skips [AGENT OUTPUT] and (no output) markers and falls back to the [FAILED] error message', () => {
+    const r = articulateBlocker(
+      [{ step: '2.1', agent: 'motor', success: false, result: '[FAILED] the gateway is unreachable: Headers Timeout Error\n\n[AGENT OUTPUT]\n(no output)' }],
+      extractFailRecommendation,
+    );
+    assert.equal(r.detail, 'the gateway is unreachable: Headers Timeout Error');
+  });
+
   it('returns null rather than inventing when there is nothing to say', () => {
     assert.equal(articulateBlocker([], extractFailRecommendation), null);
     assert.equal(articulateBlocker(null, extractFailRecommendation), null);
