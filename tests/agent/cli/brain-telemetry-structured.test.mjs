@@ -216,4 +216,17 @@ test('parseJournalLine reads structured organ fields without event tag and falls
       ['cortex', true, 3000, 320],
     ],
   );
+
+  // Aborted organ turns (WARN level, status: 'aborted') must be classified as failures, not ok.
+  const aborted = journalRecord('2026-10-17T11:02:00.000Z', 'WARN', {
+    event: 'organ_turn',
+    status: 'aborted',
+    organ: 'motor',
+    duration_ms: 300500,
+    message: '#9 client disconnected; turn aborted after 300500ms',
+  });
+  const parsedAborted = parseJournalLine(aborted);
+  assert.equal(parsedAborted.status, 'aborted');
+  assert.equal(parsedAborted.success, false);
+  assert.match(parsedAborted.error, /client disconnected/);
 });

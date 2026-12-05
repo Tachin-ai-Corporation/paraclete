@@ -121,8 +121,9 @@ export function classifyError(httpStatus, reasons = [], grpcStatus = null, googl
  * @param {string} [o.notFound] the whole sentence for not_found, where "not shared" would mislead (mail)
  * @returns {string}
  */
-export function errorMessage(kind, { api, account, status, what, action = 'read', hint, notFound } = {}) {
-  const { name, scopes } = WORKSPACE_APIS[api] || { name: 'Google Workspace', scopes: [] };
+export function errorMessage(kind, { api, account, status, what, action = 'read', hint, notFound, scopes: customScopes = null } = {}) {
+  const { name, scopes: defaultScopes } = WORKSPACE_APIS[api] || { name: 'Google Workspace', scopes: [] };
+  const scopes = Array.isArray(customScopes) && customScopes.length ? customScopes : defaultScopes;
   const list = scopes.join(', ');
   const subject = what || `the ${name} item`;
   switch (kind) {
@@ -284,7 +285,7 @@ export function createWorkspaceSession({
     if (!response.ok) {
       const { google, reasons, grpcStatus } = await readGoogleError(response);
       const kind = classifyError(response.status, reasons, grpcStatus, google);
-      const message = errorMessage(kind, { api, account, status: response.status, ...about });
+      const message = errorMessage(kind, { api, account, status: response.status, scopes, ...about });
       throw new WorkspaceError(google ? `${message} (Google: ${google})` : message, {
         kind, api, status: response.status, reason: reasons[0] || null, google,
       });

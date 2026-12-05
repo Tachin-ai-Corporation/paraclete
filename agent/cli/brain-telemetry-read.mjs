@@ -50,7 +50,8 @@ function parseTurnFromEntry({ at, level, message, fields: obj = {} }) {
       && (obj.status !== undefined || obj.duration_ms !== undefined
         || obj.output_chars !== undefined || obj.error !== undefined));
   if (isStructuredTurn) {
-    const failed = obj.status === 'error' || obj.success === false
+    const aborted = obj.status === 'aborted';
+    const failed = aborted || obj.status === 'error' || obj.success === false
       || (obj.status !== 'ok' && (level === 'ERROR' || Boolean(obj.error)));
     const ridMatch = /^#(\d+)\b/.exec(message);
     const rid = obj.rid != null ? String(obj.rid) : (ridMatch ? ridMatch[1] : null);
@@ -73,7 +74,7 @@ function parseTurnFromEntry({ at, level, message, fields: obj = {} }) {
       steps,
       ...(provider ? { provider } : {}),
       ...(obj.fallback_from ? { fallbackFrom: String(obj.fallback_from) } : {}),
-      status: failed ? 'error' : 'ok',
+      status: aborted ? 'aborted' : (failed ? 'error' : 'ok'),
       success: !failed,
       error: failed ? String(obj.error ?? message) : null,
     };

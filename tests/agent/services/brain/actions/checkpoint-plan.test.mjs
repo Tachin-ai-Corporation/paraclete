@@ -276,6 +276,28 @@ describe('guards around a run', () => {
     assert.equal(res.priorResultsAppend[0].failure_type, 'tool_error');
   });
 
+  it('forward progress (a checkpoint passing before a later one fails) resets the replan budget for the new checkpoint', async () => {
+    const envelope = { id: 'm-prog', instruction: 'x', _replan_count: MAX_REPLANS, _swf_state: 'unblock_attempted' };
+    const { deps } = mockDeps({
+      executor: {
+        executeCheckpoints: async () => {
+          envelope._cp_spine[0].status = 'complete';
+          envelope._cp_spine[1].status = 'failed';
+          return { success: false, results: [{ step: '2.1', agent: 'motor', result: 'minor check failed', success: false }] };
+        },
+      },
+    });
+    const res = await handleCheckpointPlan(ctxFor(envelope, {
+      checkpoints: [
+        { instruction: 'CP1', tasks: [{ agent: 'motor', task: 't1' }] },
+        { instruction: 'CP2', tasks: [{ agent: 'motor', task: 't2' }] },
+      ],
+    }), deps);
+    assert.equal(envelope._replan_count, 1);
+    assert.equal(envelope._swf_state, null);
+    assert.match(res.priorResultsAppend.at(-1).result, /attempt 1\/3/);
+  });
+
   it('a plan whose every task was replayed forces a synthesis', async () => {
     const { deps } = mockDeps({ executorResult: { success: true, results: [{ step: '1.1', agent: 'motor', result: '[REPLAYED] Step already completed', success: true }] } });
     const res = await handleCheckpointPlan(ctxFor({ id: 'm-1', instruction: 'x' }, { checkpoints: [{ instruction: 'C', tasks: [{ agent: 'motor', task: 't' }] }] }, [], 5), deps);

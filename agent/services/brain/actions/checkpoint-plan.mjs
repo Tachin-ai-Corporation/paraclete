@@ -319,6 +319,13 @@ export async function handleCheckpointPlan(ctx, deps) {
     };
   }
 
+  // Track how many checkpoints were already complete on the active spine before this run so we can
+  // tell whether this execution made forward progress (passing at least one checkpoint) vs.
+  // stalling on the same checkpoint.
+  const priorDoneCount = Array.isArray(envelope._cp_spine)
+    ? envelope._cp_spine.filter((c) => c?.status === 'complete').length
+    : 0;
+
   // ---- Run it ----
   let run;
   try {
@@ -358,14 +365,30 @@ export async function handleCheckpointPlan(ctx, deps) {
       : (typeof r.result === 'string' && (r.result.includes('Command failed') || r.result.includes('[ERROR]')) ? 'tool_error' : 'quality_rejection'),
   }));
 
+  const nowDoneCount = Array.isArray(envelope._cp_spine)
+    ? envelope._cp_spine.filter((c) => c?.status === 'complete').length
+    : 0;
+  const madeForwardProgress = nowDoneCount > priorDoneCount;
+
   if (failed) {
-    envelope._replan_count = (envelope._replan_count || 0) + 1;
+    // MAX_REPLANS guards against spinning on the same stuck checkpoint, not against a multi-
+    // checkpoint mission advancing through CP1..CPN. When at least one checkpoint passed in this
+    // run, the failure belongs to a later checkpoint and gets a fresh replan budget.
+    if (madeForwardProgress) {
+      envelope._replan_count = 1;
+      envelope._swf_state = null;
+    } else {
+      envelope._replan_count = (envelope._replan_count || 0) + 1;
+    }
     append.push({
       agent: 'system',
       result: envelope._replan_count >= MAX_REPLANS
         ? `[SYSTEM] Checkpoint plan failed ${envelope._replan_count} times. You MUST use "synthesize_with_failure" or "needs_input" to escalate. No more checkpoint_plan.`
         : `[SYSTEM] Checkpoint failed (attempt ${envelope._replan_count}/${MAX_REPLANS}). Do NOT break the work into finer or tool-level steps: the executing organ owns the how and makes many tool calls per task. Work that already succeeded in prior_results is DONE: do NOT repeat it. Re-plan ONLY the part that still needs to change, by fixing the outcome's framing or a bad input: say what the task must achieve, correct a wrong assumption, or supply a missing input, and keep tasks coarse and outcome-shaped. A failing command is the executing organ's to resolve inside its task. Otherwise use "needs_input" to escalate a real blocker.`,
     });
+  } else {
+    envelope._replan_count = 0;
+    envelope._swf_state = null;
   }
 
   // Every task was replayed: no new work happened, so the cortex is looping on a plan already done.
