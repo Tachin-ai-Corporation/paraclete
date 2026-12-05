@@ -72,6 +72,7 @@ test('callAgent: one authenticated turn on brain/<organ>, its answer in the exec
     assert.equal(gw.turns[0].body.model, 'brain/motor');
     assert.equal(gw.turns[0].body.exec, true);
     assert.equal(gw.turns[0].body.temperature, 0.42);
+    assert.equal(gw.turns[0].body.turn_timeout_ms, 300000);
     assert.deepEqual(usage[0].slice(0, 3), ['w-1', 'motor', { promptTokenCount: 7 }]);
     await client.callAgent('cerebellum', { instruction: 'Verify' });
     assert.equal('temperature' in gw.turns[1].body, false, 'no temperature at the default effort');

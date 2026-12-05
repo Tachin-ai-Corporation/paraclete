@@ -698,3 +698,40 @@ describe('resolveSettings', () => {
     assert.equal(s.loopGuard.identicalTerminate, DEFAULT_SETTINGS.loopGuard.identicalTerminate);
   });
 });
+
+describe('turn soft-deadline wind-down', () => {
+  it('injects a time notice at 65% and synthesizes without tools at 80% of turnTimeoutMs', async () => {
+    let clockMs = 0;
+    const keys = [];
+    const lookup = {
+      ...lookupTool(keys),
+      execute: async (args) => {
+        clockMs += args.key === 'alpha' ? 70_000 : 20_000;
+        return lookupTool(keys).execute(args);
+      },
+    };
+    const google = fakeGoogle([
+      geminiCalls([{ name: 'lookup', args: { key: 'alpha' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'beta' } }]),
+      geminiText('Final concise summary of alpha and beta.'),
+    ]);
+    const out = await runTurn({
+      ...base,
+      clients: { google },
+      model: GEMINI,
+      messages: ask,
+      tools: { lookup },
+      limits: { maxSteps: 10, turnTimeoutMs: 100_000 },
+      now: () => clockMs,
+    });
+    assert.deepEqual(keys, ['alpha', 'beta']);
+    assert.equal(google.requests.length, 3, '2 tool steps + 1 tool-less synthesis step');
+    const noticeMsg = google.requests[1].contents.at(-1).parts[0].text;
+    assert.match(noticeMsg, /\[TIME NOTICE\]/);
+    const synthReq = google.requests[2];
+    assert.equal(synthReq.config.tools, undefined, 'synthesis step runs without tools');
+    assert.match(synthReq.contents.at(-1).parts[0].text, /\[TIME BUDGET REACHED\]/);
+    assert.match(out.text, /^Final concise summary of alpha and beta\./);
+    assert.match(out.text, /\[TOOL EXECUTION LOG\]/);
+  });
+});

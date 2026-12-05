@@ -237,9 +237,12 @@ export async function handleCheckpointPlan(ctx, deps) {
     try {
       const failureNote = (priorResults || []).filter(isFailedVerdictNote).slice(-1)[0]?.result || decision.failure_summary || '';
       const diagnosis = diagnoseCheckpointFailure({ target, failureNote, taskRows: priorResults });
+      const completedTasks = (priorResults || [])
+        .filter((r) => r && r.success && String(r.step || '').startsWith(`${target.n}.`) && !String(r.step || '').endsWith('.verify'))
+        .map((r) => ({ step: String(r.step), task: toStr(r.task || r.summary || r.result).substring(0, 240) }));
       log('INFO', `[TELEMETRY] replan_diagnosis mission=${envelope.id} cp=${target.n} lens=${diagnosis.lens} signals=${diagnosis.signals.join(',') || 'none'}`);
       const res = await askPlanner(singleCheckpointInstruction({
-        target, skillDoc: deps.planSkill ? deps.planSkill() : '', capabilityMap, failureNote, idRule, diagnosis,
+        target, skillDoc: deps.planSkill ? deps.planSkill() : '', capabilityMap, failureNote, idRule, diagnosis, completedTasks,
       }));
       let fresh = null;
       if (res?.success && res.output) {

@@ -186,6 +186,7 @@ export function createGatewayClient({
       const requestBody = JSON.stringify({
         model: `brain/${organ}`,
         ...body,
+        ...(body.turn_timeout_ms === undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? { turn_timeout_ms: timeoutMs } : {}),
         ...(temperature !== undefined ? { temperature } : {}),
       });
       const requestHeaders = { ...auth, 'Content-Type': 'application/json' };

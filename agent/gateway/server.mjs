@@ -165,6 +165,7 @@ export function createGatewayServer({
       model: route,
       messages = [],
       max_tokens: maxTokens,
+      turn_timeout_ms: turnTimeoutMs,
       temperature,
       top_p: topP,
       session: sessionReq,
@@ -234,7 +235,11 @@ export function createGatewayServer({
         messages: chatMessages,
         tools: toolSet,
         skillCatalog,
-        limits: { maxSteps: organ.maxSteps, maxTokens: positiveInt(maxTokens) ?? organ.maxTokens },
+        limits: {
+          maxSteps: organ.maxSteps,
+          maxTokens: positiveInt(maxTokens) ?? organ.maxTokens,
+          ...(positiveInt(turnTimeoutMs) ? { turnTimeoutMs: positiveInt(turnTimeoutMs) } : {}),
+        },
         sampling: {
           temperature: Number.isFinite(temperature) ? temperature : organ.temperature,
           topP: Number.isFinite(topP) ? topP : organ.topP,

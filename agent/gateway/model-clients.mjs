@@ -35,6 +35,7 @@ export function createModelClients({
   project,
   googleLocation = 'global',
   anthropicLocation,
+  googleTimeoutMs,
   accessToken,
   sdk = { GoogleGenAI, AnthropicVertex },
   logger = defaultLogger,
@@ -47,6 +48,7 @@ export function createModelClients({
     vertexai: true,
     project,
     location: googleLocation,
+    ...(Number.isFinite(googleTimeoutMs) && googleTimeoutMs > 0 ? { httpOptions: { timeout: googleTimeoutMs } } : {}),
     ...(authClient && { googleAuthOptions: { authClient } }),
   });
 

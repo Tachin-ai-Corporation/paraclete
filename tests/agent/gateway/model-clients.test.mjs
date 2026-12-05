@@ -77,4 +77,10 @@ describe('createModelClients', () => {
     }
     assert.equal('accessToken' in made.anthropic[0], false, 'the Anthropic SDK ignores accessToken; the auth client carries it');
   });
+
+  it('passes googleTimeoutMs as GoogleGenAI httpOptions.timeout so long turns outlast undici defaults', () => {
+    const { sdk, made } = fakeSdk();
+    createModelClients({ project: 'your-gcp-project', googleTimeoutMs: 660000, sdk, logger: quiet });
+    assert.deepEqual(made.google[0].httpOptions, { timeout: 660000 });
+  });
 });
