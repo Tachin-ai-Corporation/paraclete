@@ -7,8 +7,8 @@ import {
 import * as gchatRead from '../../../skills/workspace-chat/gchat-read.mjs';
 
 const instance = {
-  project: 'demo-proj',
-  workspace: { account: 'ava@example.com', signer: 'signer@demo-proj.iam.gserviceaccount.com' },
+  project: 'your-gcp-project',
+  workspace: { account: 'agent@example.com', signer: 'signer@your-gcp-project.iam.gserviceaccount.com' },
   endpoints: { chat: 'https://chat.test.invalid', iam: 'https://iam.test.invalid', oauth: 'https://oauth.test.invalid' },
 };
 
@@ -88,7 +88,7 @@ describe('gchat-read CLI', () => {
     let out = '';
     let err = '';
     const chat = {
-      account: 'ava@example.com',
+      account: 'agent@example.com',
       listSpaces: async () => ({ spaces: [{ name: 'spaces/AAQA1', displayName: 'Support', spaceType: 'SPACE', lastActiveTime: '2026-12-04T16:00:00Z' }], capped: false }),
       getSpace: async () => ({ name: 'spaces/AAQA1', displayName: 'Support', spaceType: 'SPACE', lastActiveTime: '2026-12-04T16:00:00Z', externalUserAllowed: false }),
       listMessages: async () => ({
