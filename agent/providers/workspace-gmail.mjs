@@ -530,6 +530,55 @@ export function createGmailClient(options = {}) {
     },
 
     /**
+     * Reads Gmail auto-forwarding configuration on the agent's mailbox (`gmail.readonly` scope).
+     *
+     * @returns {Promise<{enabled: boolean, emailAddress: string, disposition: string}>}
+     */
+    async getAutoForwarding() {
+      const res = await session.request('gmail', 'GET', `${BASE}/settings/autoForwarding`, {
+        about: { what: 'auto-forwarding settings' },
+      });
+      return {
+        enabled: res?.enabled === true,
+        emailAddress: String(res?.emailAddress || '').trim().toLowerCase(),
+        disposition: String(res?.disposition || ''),
+      };
+    },
+
+    /**
+     * Lists verified/pending forwarding addresses on the agent's mailbox (`gmail.readonly` scope).
+     *
+     * @returns {Promise<{addresses: Array<{forwardingEmail: string, verificationStatus: string}>}>}
+     */
+    async listForwardingAddresses() {
+      const res = await session.request('gmail', 'GET', `${BASE}/settings/forwardingAddresses`, {
+        about: { what: 'forwarding addresses' },
+      });
+      const addresses = (res?.forwardingAddresses || []).map((a) => ({
+        forwardingEmail: String(a?.forwardingEmail || '').trim().toLowerCase(),
+        verificationStatus: String(a?.verificationStatus || 'unknown'),
+      })).filter((a) => a.forwardingEmail);
+      return { addresses };
+    },
+
+    /**
+     * Lists Gmail filters configured on the agent's mailbox (`gmail.readonly` scope).
+     *
+     * @returns {Promise<{filters: Array<{id: string, criteria: object, action: object}>}>}
+     */
+    async listFilters() {
+      const res = await session.request('gmail', 'GET', `${BASE}/settings/filters`, {
+        about: { what: 'mailbox filters' },
+      });
+      const filters = (res?.filter || []).map((f) => ({
+        id: String(f?.id || ''),
+        criteria: f?.criteria && typeof f.criteria === 'object' ? f.criteria : {},
+        action: f?.action && typeof f.action === 'object' ? f.action : {},
+      }));
+      return { filters };
+    },
+
+    /**
      * Creates a custom Send-As alias on the agent's mailbox (`gmail.settings.sharing` scope).
      *
      * @param {object} o

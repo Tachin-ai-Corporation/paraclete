@@ -161,7 +161,7 @@ describe('POST /v1/chat/completions', () => {
       await chat(url, { model: 'brain/motor', messages: [{ role: 'user', content: 'do it' }] });
     });
     assert.equal(google.requests[0].config.systemInstruction, 'You are the motor organ.');
-    assert.deepEqual(google.requests[0].config.tools[0].functionDeclarations.map((d) => d.name), ['runCommand', 'readFile', 'writeFile', 'listDir', 'viewImage']);
+    assert.deepEqual(google.requests[0].config.tools[0].functionDeclarations.map((d) => d.name), ['runCommand', 'readFile', 'writeFile', 'editFile', 'listDir', 'viewImage']);
   });
 
   it('shows an image to the organ that viewed it, and answers with text only', async () => {

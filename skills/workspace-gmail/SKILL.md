@@ -41,6 +41,12 @@ the command (fix the arguments; do not repeat it unchanged). `--json` prints JSO
   `<mission tree>/missions/<mission id>/inbox/`, or to a path, and prints where it landed with its
   size and sha256. Read it with the files skill: `file-read <path>`. Your mission id is the last part
   of your mission tree's path.
+- `gmail-settings [all|send-as|forwarding|filters|delegates] [--json]`
+  reads your own mailbox's routing and filter settings: send-as aliases, auto-forwarding rules,
+  registered forwarding addresses, mailbox filters, and (when permitted) mailbox delegates. Read only.
+  When a section requires a scope this account does not hold (such as `delegates` on a read-only
+  role), `all` still prints every accessible section and reports the exact refusal for the restricted
+  one.
 
 ### Query syntax
 

@@ -14,7 +14,7 @@ import { detectMotorFailure, isRecoveredToolError, isDeliveryCriticalIntent } fr
 
 // A durable change the agent made: a file written, a commit, a file handed back or stored, a
 // memory write. A thin success that made one of these is not suspicious, whatever its speed.
-const DURABLE_WRITE = /\bwriteFile\b|\bwriteMemoryFile\b|\bmemoryCommand\b|\bgit\s+(?:commit|push)\b|\bgit-store\s+push\b|\bdrive-(?:put|update)\b|\bfile-(?:make|convert|share)\b|\bcore-memory-(?:write|retire)\b|\bupdate-deep-truths\b/i;
+const DURABLE_WRITE = /\bwriteFile\b|\beditFile\b|\bwriteMemoryFile\b|\bmemoryCommand\b|\bgit\s+(?:commit|push)\b|\bgit-store\s+push\b|\bdrive-(?:put|update)\b|\bfile-(?:make|convert|share)\b|\bcore-memory-(?:write|retire)\b|\bupdate-deep-truths\b/i;
 
 // Errors a tool log can carry while the organ still reports success.
 const LOG_ERRORS = /ERROR:|No such file|command not found|Permission denied/i;
