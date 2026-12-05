@@ -388,7 +388,6 @@ export async function handleCheckpointPlan(ctx, deps) {
     });
   } else {
     envelope._replan_count = 0;
-    envelope._swf_state = null;
   }
 
   // Every task was replayed: no new work happened, so the cortex is looping on a plan already done.
