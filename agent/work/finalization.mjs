@@ -78,9 +78,20 @@ export function renderCaveatSection(caveats) {
 const isSubstantive = (line) => {
   const t = line.trim();
   if (t.length < 12) return false;
-  if (/^\[(TOOL|FAILED|SKIPPED|CHECKPOINT)\b/.test(t)) return false;
+  if (/^\[(TOOL|FAILED|SKIPPED|CHECKPOINT|AGENT OUTPUT|END TOOL LOG|WARNING|EVIDENCE WARNING|SYSTEM)\b/.test(t)) return false;
+  if (/^\(no output\)$/i.test(t)) return false;
   if (/^[-=*#\s]+$/.test(t)) return false;
   return true;
+};
+
+// Error text carried on a `[FAILED] <reason>` header line, used only when the body beneath it has
+// no substantive explanation (e.g. a transport error with `(no output)`).
+const failedHeaderDetail = (text) => {
+  for (const line of text.split('\n')) {
+    const m = line.trim().match(/^\[FAILED\]\s+(.+)$/);
+    if (m && m[1].trim().length >= 8) return m[1].trim();
+  }
+  return '';
 };
 
 /**
@@ -122,6 +133,7 @@ export function articulateBlocker(priorResults, extractRecommendation) {
   } catch { /* a malformed tool log is not a reason to lose the row entirely */ }
 
   if (!detail) detail = (text.split('\n').find(isSubstantive) || '').trim();
+  if (!detail) detail = failedHeaderDetail(text);
   if (!detail) return null;
 
   return {

@@ -313,13 +313,16 @@ export function createGatewayServer({
     };
   }
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
       logger('ERROR', `request failed: ${err.message}`);
       if (!res.headersSent) sendJson(res, 500, { error: { message: err.message, type: 'gateway_error', code: 500 } });
       else res.end();
     });
   });
+  // Long-running multi-step organ turns stay open until the caller's timeout or disconnect aborts them.
+  server.timeout = 0;
+  return server;
 }
 
 /** The organ a route names: 'brain/motor' → 'motor'; a bare id is itself; none is the cortex. */

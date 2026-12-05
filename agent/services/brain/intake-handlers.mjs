@@ -200,11 +200,13 @@ export function createIntakeHandlers({ db, store, generateTitle, memory, project
       }
       if (conversation) doc.conversation_context = conversation;
       if (decision.project_id && projects?.get(decision.project_id)) doc.project_id = decision.project_id;
-      // The earlier delivery (the question, the blocker) is done; the next one starts afresh.
+      // The earlier delivery (the question, the blocker) is done; the next pass starts afresh with
+      // a fresh checkpoint-retry budget so prior failures before the person intervened do not trip
+      // the replan cap immediately.
       Object.assign(doc, {
         delivery_status: 'internal', delivered_at: null, delivered_channel: null,
         delivery_attempts: 0, delivery_error: null, next_delivery_attempt_at: null,
-        _swf_state: null,
+        _swf_state: null, _replan_count: 0, _failure_synthesis: null, _blocked_mislabel_averted: false,
       });
       return doc;
     });

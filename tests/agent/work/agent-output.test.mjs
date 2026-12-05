@@ -113,6 +113,39 @@ describe('isRecoveredToolError: recovered incident vs outcome failure', () => {
     assert.equal(isRecoveredToolError(RECOVERED_NORETRY, { minAnswerChars: 100000 }), false);
     assert.equal(isRecoveredToolError(RECOVERED_NORETRY), true, 'the default bar: its long answer recovers it');
   });
+
+  it('true: investigation report quoting verbatim permission errors in code spans recovers for cerebellum review', () => {
+    const quotedInLog = '## Read-Only Permission Audit\n\n'
+      + 'I completed the read-only probes across the ticketing system, mailbox history, and IAM boundaries. '
+      + 'The Cloud Run service check returned `Error: PERMISSION_DENIED (run.services.get)` for the runtime account, '
+      + 'so roles/run.viewer is needed to inspect the service config. All other accessible sources were audited in full.\n\n'
+      + '---\n[TOOL EXECUTION LOG]\n'
+      + '[TOOL] runCommand({"command":"gcloud run services describe app"}) → Error: PERMISSION_DENIED (run.services.get)\n'
+      + '[END TOOL LOG]';
+    assert.equal(detectMotorFailure(quotedInLog).failed, true);
+    assert.equal(isRecoveredToolError(quotedInLog), true);
+
+    const digestedLog = quotedInLog.replace(
+      'Error: PERMISSION_DENIED (run.services.get)\n[END TOOL LOG]',
+      '[digest of 15000 chars — full result: tool_results/tr-1]\nCloud Run describe failed with 403\n[END TOOL LOG]',
+    );
+    assert.equal(detectMotorFailure(logOf(digestedLog)).failed, false, 'digested log no longer carries raw error');
+    assert.equal(isRecoveredToolError(digestedLog), true, 'code-quoted error in substantive prose still recovers');
+  });
+
+  it('true: investigation prose citing an error unquoted recovers when subsequent tool calls succeeded', () => {
+    const continued = '## Read-Only Permission Audit\n\n'
+      + 'I audited all accessible systems and documented every permission boundary found. '
+      + 'During probing, Cloud Run returned Error: PERMISSION_DENIED on run.services.get, which confirms the service account '
+      + 'needs roles/run.viewer. Subsequent mailbox and ticket queries succeeded and are summarized below.\n\n'
+      + '---\n[TOOL EXECUTION LOG]\n'
+      + '[TOOL] runCommand({"command":"gcloud run services describe app"}) → Error: PERMISSION_DENIED (run.services.get)\n'
+      + '[TOOL] runCommand({"command":"tickets list --limit 50"}) → 17 tickets returned\n'
+      + '[END TOOL LOG]';
+    assert.equal(isRecoveredToolError(continued), true);
+    assert.equal(isRecoveredToolError(continued, { requireActionRecovery: true }), false,
+      'delivery-critical tasks never recover when unquoted prose reports an error');
+  });
 });
 
 describe('retry recovery: a failed command superseded by a later success (action tasks)', () => {

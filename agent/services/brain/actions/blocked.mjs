@@ -52,10 +52,11 @@ export async function handleBlocked(ctx, deps) {
   // The handback carries the information. When the cortex named nothing, the failing task's own
   // report usually says exactly what is missing; recover it instead of printing a stock phrase.
   const stated = decision.escalation_message || decision.blocker_description || decision.blocker
+    || decision.reason || decision.reasoning
     || decision.synthesis || decision.content || decision.response || decision.message
-    || decision.instruction || '';
-  let output = toStr(stated);
-  let blocker = toStr(decision.blocker || '');
+    || decision.instruction || envelope._failure_synthesis || '';
+  let output = toStr(stated).trim();
+  let blocker = toStr(decision.blocker || decision.blocker_description || decision.reason || decision.reasoning || '').trim();
   if (!output || !blocker) {
     const evidence = articulateBlocker(priorResults, extractFailRecommendation);
     if (evidence) {

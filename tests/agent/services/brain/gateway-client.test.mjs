@@ -110,6 +110,24 @@ test('callAgent: a turn past its time is a timeout, whose outcome is unknown, no
   }
 });
 
+test('callAgent: an injected fetch that throws UND_ERR_HEADERS_TIMEOUT or UND_ERR_BODY_TIMEOUT is classified as timedOut', async () => {
+  for (const code of ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']) {
+    const client = createGatewayClient({
+      url: 'http://127.0.0.1:18789',
+      token: 't',
+      fetch: async () => {
+        const err = new TypeError('fetch failed');
+        err.cause = Object.assign(new Error('Headers Timeout Error'), { code });
+        throw err;
+      },
+    });
+    const r = await client.callAgent('motor', { instruction: 'x' });
+    assert.equal(r.success, false);
+    assert.equal(r.timedOut, true, `${code} must set timedOut=true`);
+    assert.match(r.error, /timed out/);
+  }
+});
+
 test('callAgent: a large tool result is stored in full and its excerpt replaced by a digest and its ref', async () => {
   const firestore = await startFirestore();
   const full = 'row\n'.repeat(3000);
