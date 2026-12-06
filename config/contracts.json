@@ -215,7 +215,7 @@
     "max_tokens": {
       "summarize": 1024,
       "title": 60,
-      "schema": 8192,
+      "schema": 16384,
       "notification": 2048
     },
     "temperature": {
@@ -231,7 +231,7 @@
       "dispatch_failure": 12000
     },
     "timeout_ms": 30000,
-    "enforce_schema_timeout_ms": 15000,
+    "enforce_schema_timeout_ms": 30000,
     "enforce_schema_max_attempts": 2,
     "disable_thinking": true
   },

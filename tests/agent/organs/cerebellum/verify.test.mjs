@@ -290,6 +290,21 @@ describe('a verdict reached on a partial view is re-derived on the complete evid
     assert.equal(r.verdict, 'met');
     assert.deepEqual(r.trail, ['first:PASS']);
   });
+
+  it('skips a redundant Pass 2 when Pass 1 already carried all expandable evidence (oversized ref stays digested in both)', async () => {
+    const huge = `OVERSIZED-LOG ${'x'.repeat(20000)}`;
+    const out = `Completed audit.${toolLog(`[TOOL] runCommand({"command":"audit"}) → [digest of ${huge.length} chars — full result: ${REF}]\nconcise summary`)}`;
+    const v = verifier([pass()]);
+    const r = await verifyMilestone(base(v.callAgent, {
+      rows: [{ step: '1.1', agent: 'motor', result: smartTruncate(out, 120), success: true }],
+      fullOutputs: [{ step: '1.1', agent: 'motor', output: out }],
+      settings: { ctxVerifyInput: 8000, verifyFullEvidenceMaxChars: 8000, verifyPromptMaxChars: 12000 },
+      readToolResult: async () => huge,
+    }));
+    assert.equal(r.verdict, 'met');
+    assert.deepEqual(r.trail, ['first:PASS']);
+    assert.match(v.prompts[0].instruction, /concise summary/, 'Pass 1 promoted full output instead of cut compact row');
+  });
 });
 
 // The defect fixed while porting: a checkpoint could pass with an inconclusive adversarial check.

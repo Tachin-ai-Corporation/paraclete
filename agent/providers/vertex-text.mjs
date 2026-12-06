@@ -211,6 +211,7 @@ export function summarizeTitle(text, maxLen = 80) {
  * @param {string}   [config.model='gemini-3.8-flash']   model id
  * @param {number}   [config.timeoutMs=30000]            timeout for text calls
  * @param {number}   [config.enforceSchemaTimeoutMs=15000] timeout for each schema coercion call
+ * @param {number}   [config.enforceSchemaMaxTokens=16384] max output tokens for schema coercion
  * @param {number}   [config.enforceSchemaMaxAttempts=2] coercion calls before giving up
  * @param {Function} [config.logger]                     (level, msg) logger
  * @param {Function} [config.getAccessToken]             VM token source (injectable for tests)
@@ -228,6 +229,7 @@ export function createVertexText(config = {}) {
   const generateUrl = `https://${host}/v1/projects/${config.projectId}/locations/${location}/publishers/google/models/${model}:generateContent`;
   const timeoutMs = config.timeoutMs || 30_000;
   const enforceSchemaTimeoutMs = config.enforceSchemaTimeoutMs || 15_000;
+  const enforceSchemaMaxTokens = config.enforceSchemaMaxTokens || 16_384;
   const enforceSchemaMaxAttempts = config.enforceSchemaMaxAttempts || 2;
 
   /** Utility calls are otherwise invisible to token accounting: log the counts, never the content. */
@@ -528,7 +530,7 @@ export function createVertexText(config = {}) {
           generationConfig: {
             responseMimeType: 'application/json',
             responseSchema: schema,
-            maxOutputTokens: 8192,
+            maxOutputTokens: enforceSchemaMaxTokens,
             temperature: 0.1,
             thinkingConfig: { thinkingBudget: 0 },
           },

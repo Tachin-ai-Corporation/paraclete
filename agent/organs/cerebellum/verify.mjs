@@ -158,15 +158,17 @@ export async function verifyMilestone(p) {
   });
   const storedRefs = storedResultRefs(complete);
 
-  // When the complete, lossless evidence (including any expanded stored tool results) already fits
-  // inside Pass 1's evidence budget, hand it to the verifier on Pass 1 directly rather than
-  // judging on a lossy compact view only to re-run Pass 2 immediately afterwards.
+  // When the complete evidence already fits inside Pass 1's evidence budget, promote it into Pass 1
+  // directly (expanding stored tool results as far as the budget allows) rather than judging on a
+  // lossy compact view only to re-run Pass 2 immediately afterwards.
   let firstEvidence = compact;
   let firstIsComplete = false;
+  let firstPromotedFull = false;
   if (fullOutputs.length > 0 && (rowCut || storedRefs.length > 0) && complete.length <= evidenceBudget) {
     if (storedRefs.length === 0) {
       firstEvidence = complete;
       firstIsComplete = true;
+      firstPromotedFull = true;
     } else if (typeof readToolResult === 'function') {
       const share = Math.floor(evidenceBudget / Math.max(1, fullOutputs.length));
       const expandedFirst = await Promise.all(fullOutputs.map(async (o) => ({
@@ -174,9 +176,10 @@ export async function verifyMilestone(p) {
         output: await expandToolResults(toStr(o.output), { read: readToolResult, budget: share }),
       })));
       const candidate = expandedFirst.map((o) => rowLine(o.step, o.agent, o.output)).join('\n');
-      if (candidate.length <= evidenceBudget && storedResultRefs(candidate).length === 0) {
+      if (candidate.length <= evidenceBudget) {
         firstEvidence = candidate;
-        firstIsComplete = true;
+        firstPromotedFull = true;
+        firstIsComplete = storedResultRefs(candidate).length === 0;
       }
     }
   }
@@ -268,14 +271,12 @@ export async function verifyMilestone(p) {
     ? []
     : storedRefs.filter((ref) => !firstToolLog.includes(ref));
   const digested = unreadRefs.length > 0;
-  const effectiveRowCut = rowCut && (!firstIsComplete || reducedUsed);
+  const effectiveRowCut = rowCut && (!firstPromotedFull || reducedUsed);
   const partialView = effectiveRowCut || clipped || digested;
   const missingEvidence = verdict === 'FAIL' && isMissingEvidenceFail(extractFailSummary(answer.output));
   let reverified = false;
   let fullEvidence = firstIsComplete && !reducedUsed ? firstEvidence : '';
   if (verdict && (partialView || missingEvidence)) {
-    const trigger = missingEvidence ? 'missing-evidence' : [effectiveRowCut && 'row-cut', clipped && 'clipped', digested && 'digested'].filter(Boolean).join('+');
-    log('WARN', `[checkpoint-verify] ${tag}: re-verifying a ${verdict} on the complete evidence (trigger=${trigger}, compact=${compact.length} complete=${complete.length} budget=${evidenceBudget})`);
     // The re-check prompt is lean (criteria and evidence only), so it can spend nearly the whole
     // prompt budget on evidence, under the configured ceiling.
     const fullBudget = Math.min(s.verifyFullEvidenceMaxChars, Math.max(3000, maxPrompt - critText.length - BOILERPLATE));
@@ -291,31 +292,45 @@ export async function verifyMilestone(p) {
     fullEvidence = expanded.length > 0
       ? packToolEvidence(expanded, fullBudget)
       : smartTruncate(complete || '(no output)', fullBudget);
-    const fullPrompt = [
-      'Verify this checkpoint against its acceptance criteria. Call report_pass or',
-      'report_fail exactly once, as soon as you reach your judgement.',
-      '',
-      'Your previous verdict was reached on a truncated view. The COMPLETE evidence is',
-      "below — every tool call's result is included. Judge the work on it. Do NOT fail a",
-      'criterion for missing evidence again — if something is genuinely absent from the',
-      'work, say which criterion and what is missing from the ARTIFACT, not from this text.',
-      '',
-      '## Acceptance Criteria',
-      critText,
-      '',
-      '## Complete Evidence',
-      fullEvidence || '(no output)',
-    ].join('\n');
-    const re = await ask('full', fullPrompt);
-    const reVerdict = readVerdict(re.output);
-    if (reVerdict) {
-      log('INFO', `[checkpoint-verify] ${tag}: the complete-evidence re-check returned ${reVerdict}`);
-      answer = re;
-      verdict = reVerdict;
-      reverified = true;
+    // If Pass 1 was not reduced, did not fail for missing evidence, and already carried the exact
+    // same (or strictly richer) unpacked evidence Pass 2 would send, re-running Pass 2 repeats the
+    // exact same check without adding any new evidence.
+    const sameEvidenceAsPass1 = !reducedUsed && !missingEvidence && firstPromotedFull
+      && (fullEvidence === firstEvidence
+        || (storedResultRefs(fullEvidence).length >= storedResultRefs(firstEvidence).length
+          && fullEvidence.length <= firstEvidence.length));
+    if (sameEvidenceAsPass1) {
+      log('INFO', `[checkpoint-verify] ${tag}: Pass 1 already carried all expandable evidence (${firstEvidence.length} chars); skipping redundant Pass-2 re-check`);
+      fullEvidence = firstEvidence;
     } else {
-      log('WARN', `[checkpoint-verify] ${tag}: the complete-evidence re-check returned no verdict (${diag(re, fullPrompt)})`);
-      if (verdict === 'PASS') caveats.push(CAVEATS.fullUnconfirmed);
+      const trigger = missingEvidence ? 'missing-evidence' : [effectiveRowCut && 'row-cut', clipped && 'clipped', digested && 'digested'].filter(Boolean).join('+');
+      log('WARN', `[checkpoint-verify] ${tag}: re-verifying a ${verdict} on the complete evidence (trigger=${trigger}, compact=${compact.length} complete=${complete.length} budget=${evidenceBudget})`);
+      const fullPrompt = [
+        'Verify this checkpoint against its acceptance criteria. Call report_pass or',
+        'report_fail exactly once, as soon as you reach your judgement.',
+        '',
+        'Your previous verdict was reached on a truncated view. The COMPLETE evidence is',
+        "below — every tool call's result is included. Judge the work on it. Do NOT fail a",
+        'criterion for missing evidence again — if something is genuinely absent from the',
+        'work, say which criterion and what is missing from the ARTIFACT, not from this text.',
+        '',
+        '## Acceptance Criteria',
+        critText,
+        '',
+        '## Complete Evidence',
+        fullEvidence || '(no output)',
+      ].join('\n');
+      const re = await ask('full', fullPrompt);
+      const reVerdict = readVerdict(re.output);
+      if (reVerdict) {
+        log('INFO', `[checkpoint-verify] ${tag}: the complete-evidence re-check returned ${reVerdict}`);
+        answer = re;
+        verdict = reVerdict;
+        reverified = true;
+      } else {
+        log('WARN', `[checkpoint-verify] ${tag}: the complete-evidence re-check returned no verdict (${diag(re, fullPrompt)})`);
+        if (verdict === 'PASS') caveats.push(CAVEATS.fullUnconfirmed);
+      }
     }
   }
 
