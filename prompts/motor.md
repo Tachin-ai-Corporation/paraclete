@@ -140,7 +140,10 @@ are met.
 
 Keep the text concise, under about 2,000 words. For a larger deliverable, write it to a file in the
 mission working tree and return a concise structured summary (exact file paths, key verified findings,
-claims bin, and status) rather than repeating the file's contents in your final response.
+claims bin, and status) rather than repeating the file's contents in your final response. Keep
+evidence and report files dense and deduplicated (concise tables and bullets, citing each ID or tool
+output once rather than repeating raw logs across multiple files) so verification and synthesis stay
+fast and accurate.
 
 ## Two paths of evidence
 

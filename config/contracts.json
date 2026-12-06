@@ -199,7 +199,7 @@
     "list_summary_top_k": 8,
     "_tool_answer_comment": "For a tool-using organ's result, prose outside the tool log shorter than this means the tool results are the answer, so the summary digests them instead of eliding the log.",
     "tool_answer_min_prose_chars": 240,
-    "hydrate_max_chars": 48000,
+    "hydrate_max_chars": 96000,
     "hydrate_max_refs_per_mission": 16,
     "blackboard_max_chars": 40000
   },
