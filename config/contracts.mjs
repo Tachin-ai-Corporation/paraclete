@@ -56,6 +56,8 @@ export function validateContracts(c) {
   need(isPositive(c.archival.waiting_timeout_hours) && c.archival.waiting_timeout_hours * 60 > c.brain.wait_max_minutes,
     'archival.waiting_timeout_hours must exceed brain.wait_max_minutes, or the sweep could cancel a legitimate wait');
   need(['enforce', 'observe'].includes(c.brain.transition_guard), "brain.transition_guard must be 'enforce' or 'observe'");
+  need(Number.isInteger(c.brain.max_parallel_tasks) && c.brain.max_parallel_tasks >= 1,
+    'brain.max_parallel_tasks must be a positive integer');
 
   for (const key of ['output_chars', 'output_head_chars', 'output_tail_chars', 'timeout_ms', 'max_buffer_bytes']) {
     need(isPositive(c.tools[key]), `tools.${key} must be positive`);

@@ -79,7 +79,7 @@ test('a poll voices and delivers a pending envelope, then records it in the heal
 
   assert.deepEqual(out.sent, [{ addr: { channel: 'dashboard', thread: 'th-1' }, text: 'I checked: three invoices are overdue.', token: 'vm-token' }]);
   assert.match(vt.calls[0][1], /You are the voice of an AI agent named Paraclete\./, 'the installed voice prompt, with the agent name');
-  assert.deepEqual(vt.calls[0][2], { maxTokens: 2000, temperature: 0.1, disableThinking: true });
+  assert.deepEqual(vt.calls[0][2], { maxTokens: 8192, temperature: 0.1, disableThinking: true });
   assert.equal(db.get('work/w-1').delivery_status, 'delivered');
   assert.equal(db.get('threads/th-1/turns/d-w-1').text, 'I checked: three invoices are overdue.');
 

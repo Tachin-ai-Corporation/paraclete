@@ -112,7 +112,9 @@
     "wait_max_minutes": 1440,
     "wait_default_minutes": 5,
     "_transition_guard_comment": "Every envelope status change goes through agent/work/work-transitions.mjs. enforce refuses an illegal change; observe only logs it.",
-    "transition_guard": "enforce"
+    "transition_guard": "enforce",
+    "_parallel_comment": "Upper bound on independent checkpoint tasks executed concurrently after clearing agent/work/parallel-safety.mjs.",
+    "max_parallel_tasks": 3
   },
   "archival": {
     "_comment": "The periodic sweep (agent/work/archival.mjs). A timed wait is never cancelled before its resume time; waiting_timeout_hours applies only to waits without one, and must exceed brain.wait_max_minutes.",
@@ -143,16 +145,18 @@
     "poll_ms": 5000,
     "llm_enabled": true,
     "model": "gemini-3.8-flash",
-    "max_tokens": 2000,
+    "max_tokens": 8192,
     "temperature": 0.1,
     "status_updates": {
       "enabled": true,
       "schedule_ms": [
         10000,
-        300000,
-        600000,
-        1800000,
-        7200000
+        180000,
+        480000,
+        900000,
+        1500000,
+        2400000,
+        3600000
       ]
     }
   },

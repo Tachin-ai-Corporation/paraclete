@@ -842,3 +842,105 @@ describe('the resource ledger', () => {
     assert.match(second, /PRECEDENCE, strongest first/);
   });
 });
+
+// ── Safe parallel execution & task model tiering ──────────────────────
+
+describe('parallel task execution and task-level tiering', () => {
+  it('runs safe contiguous parallel_group tasks concurrently and commits results in deterministic task order', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const w = world({
+      envelope: mission({
+        _brief: { parts: [{ id: 'p1', risk: 'none' }, { id: 'p2', risk: 'none' }] },
+      }),
+    });
+    const exec = createCheckpointExecutor({
+      db: w.db,
+      callAgent: async (organ, payload) => {
+        if (organ === 'cerebellum') return pass();
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        // Task 1 deliberately finishes slower than Task 2 to prove ordering is deterministic by index.
+        const isFirst = payload.instruction.includes('Inspect Firestore');
+        await new Promise((r) => setTimeout(r, isFirst ? 30 : 5));
+        active -= 1;
+        return done(isFirst ? 'Firestore findings' : 'Gmail routing findings');
+      },
+      verifyMilestone: (p) => verifyMilestone({ ...p, settings: { verifyPromptMaxChars: 12000 } }),
+      writeHistory: async (...args) => { w.history.push(args); },
+      approvals: { create: async () => true },
+      generateId: (() => { let n = 0; return (p) => `${p}-${++n}`; })(),
+      logger: () => {},
+    });
+
+    const out = await exec.executeCheckpoints([{
+      instruction: 'Gather independent read-only evidence',
+      accept_criteria: 'Both systems audited',
+      tasks: [
+        { agent: 'motor', task: 'Inspect Firestore tickets', parallel_group: 'gather', brief_part: 'p1' },
+        { agent: 'motor', task: 'Inspect Gmail routing settings', parallel_group: 'gather', brief_part: 'p2' },
+      ],
+    }], { envelope: w.envelope });
+
+    assert.equal(out.success, true);
+    assert.equal(maxActive, 2, 'both safe tasks ran concurrently');
+    assert.deepEqual(out.results.map((r) => r.step), ['1.1', '1.2'], 'results committed strictly in task-index order');
+    assert.match(out.results[0].result, /Firestore findings/);
+    assert.match(out.results[1].result, /Gmail routing findings/);
+    const [cp] = w.db.ofType('C');
+    assert.equal(cp.children.length, 2, 'both task envelopes attached atomically to the checkpoint');
+  });
+
+  it('forwards tier=fast on Attempt 1 and escalates to tier=strong on retry', async () => {
+    const w = world({
+      script: {
+        motor: [broken('fast tier missed flag'), done('Recovered on strong tier.')],
+        cerebellum: [pass()],
+      },
+    });
+    const out = await w.run([{
+      instruction: 'Inventory files',
+      accept_criteria: 'Files listed',
+      tasks: [{ agent: 'motor', task: 'List files in the bucket', tier: 'fast' }],
+    }]);
+    assert.equal(out.success, true);
+    const calls = w.agents.of('motor');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].payload._tier, 'fast');
+    assert.equal(calls[1].payload._tier, 'strong', 'retry escalates automatically to strong tier');
+  });
+
+  it('passes isFinalCheckpoint and readOnlyCheckpoint to verifyMilestone for multi-checkpoint plans', async () => {
+    const verifyArgs = [];
+    const w = world({
+      envelope: mission({
+        stakes: 'consequential',
+        _brief: { parts: [{ id: 'p1', risk: 'none' }, { id: 'p2', risk: 'none' }] },
+      }),
+      script: {
+        motor: [done('Evidence collected.'), done('Final report written.')],
+      },
+    });
+    const exec = createCheckpointExecutor({
+      db: w.db,
+      callAgent: async (_organ, payload) => done(payload.instruction.includes('Audit') ? 'Evidence collected.' : 'Final report written.'),
+      verifyMilestone: async (p) => {
+        verifyArgs.push({ cpNum: p.cpNum, isFinalCheckpoint: p.isFinalCheckpoint, readOnlyCheckpoint: p.readOnlyCheckpoint });
+        return { verdict: 'met', passed: true, inconclusive: false, needsReview: false, caveats: [], summary: '', recommendation: '', row: null, trail: ['first:PASS'] };
+      },
+      writeHistory: async (...args) => { w.history.push(args); },
+      approvals: { create: async () => true },
+      generateId: (() => { let n = 0; return (p) => `${p}-${++n}`; })(),
+      logger: () => {},
+    });
+    const out = await exec.executeCheckpoints([
+      { instruction: 'Gather evidence', accept_criteria: 'Evidence gathered', tasks: [{ agent: 'motor', task: 'Audit Firestore tickets', brief_part: 'p1' }] },
+      { instruction: 'Author final report', accept_criteria: 'Report written', tasks: [{ agent: 'motor', task: 'Create a file report.md', brief_part: 'p2' }] },
+    ], { envelope: w.envelope });
+    assert.equal(out.success, true);
+    assert.deepEqual(verifyArgs, [
+      { cpNum: 1, isFinalCheckpoint: false, readOnlyCheckpoint: true },
+      { cpNum: 2, isFinalCheckpoint: true, readOnlyCheckpoint: false },
+    ]);
+  });
+});

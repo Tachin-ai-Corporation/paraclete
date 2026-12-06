@@ -22,7 +22,10 @@ Return one JSON object with a `checkpoints` array:
           "task": "One outcome a single organ owns end to end. What to achieve, never the tool or API.",
           "accept_criteria": "A light self-check the organ uses on its own task. The cerebellum judges the checkpoint, not each task.",
           "step_type": "standard | approval_gate",
-          "brief_part": "The Brief part this task serves"
+          "brief_part": "The Brief part this task serves",
+          "parallel_group": "Optional group name for contiguous strictly independent read-only tasks that may run concurrently",
+          "writes": ["Optional relative filenames this task creates or modifies in the working tree"],
+          "tier": "strong | fast (default strong; use fast only for straightforward mechanical reads or listings)"
         }
       ]
     }
@@ -281,6 +284,17 @@ that reads or analyzes an artifact (a document, a file, a dataset), the criteria
 coverage, for example "the whole document was read: the characters read equal the document's total,
 shown in the output", not merely "the content was retrieved". A partial read that passes verification
 is how a later edit destroys content.
+
+### Parallel tasks and model tiering (opt-in)
+
+Tasks run **serially** on the **strong** tier by default. Opt in only when the task genuinely qualifies; the executor enforces deterministic safety fences at runtime and automatically falls back to serial or escalates to the strong tier if anything is unsafe or fails.
+
+- **`parallel_group` (optional string):** Assign the same `parallel_group` label (e.g. `"gather"`) ONLY to contiguous tasks inside one checkpoint that are **strictly read-only and mutually independent** — for example, auditing three separate systems (app state, mail routing, Drive runbooks) in parallel before a later task or checkpoint synthesizes them. Never assign `parallel_group` when:
+  - any task modifies files, git state, external systems, or deploys/publishes;
+  - task B depends on any identifier, finding, or file produced by task A;
+  - a task is an `approval_gate`.
+- **`writes` (optional string array):** Whenever a task writes files in the mission's working tree, list the relative filenames it writes (e.g. `["investigation-report.md"]`) so the executor can verify disjoint targets.
+- **`tier` (optional `"strong" | "fast"`, default `"strong"`):** Leave omitted (or `"strong"`) for analysis, root-cause diagnosis, code edits, complex multi-step tool use, or report authoring. Set `"tier": "fast"` only for straightforward mechanical reads, directory/resource listings, or simple lookups that do not require deep reasoning. If a `"fast"` task fails its first attempt, the executor automatically escalates its retry to `"strong"`.
 
 ### One-task plans are valid
 

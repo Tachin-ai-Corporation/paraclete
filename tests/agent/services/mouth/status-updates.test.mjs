@@ -181,4 +181,35 @@ describe('the status notes pass', () => {
     assert.equal(await notes.pass(), 1);
     assert.ok(logs.some(([level, message, fields]) => level === 'WARN' && message === 'status note could not be sent' && fields.mission === 'w-1'));
   });
+
+  test('completing an intermediate checkpoint sends a milestone progress note when cooldown has passed', async () => {
+    const spine0 = [
+      { status: 'pending', outcome: 'Gather evidence across systems' },
+      { status: 'pending', outcome: 'Write the final report' },
+    ];
+    const t = setup({ 'work/w-1': mission({ _cp_spine: spine0 }) }, {
+      answers: ['Finished gathering evidence; moving on to write the final report.'],
+      clock: { now: CREATED + 20_000 },
+    });
+    assert.equal(await t.notes.pass(), 0, 'first sighting records baseline checkpoint count');
+
+    const spine1 = [
+      { status: 'complete', outcome: 'Gather evidence across systems' },
+      { status: 'pending', outcome: 'Write the final report' },
+    ];
+    t.db.docs.set('work/w-1', mission({ _cp_spine: spine1 }));
+    t.clock.now = CREATED + 120_000; // between 10s and 300s schedule steps; >60s since lastSpokenAt(0)
+    assert.equal(await t.notes.pass(), 1);
+    assert.deepEqual(t.sent[0], {
+      addr: DASH,
+      text: 'Finished gathering evidence; moving on to write the final report.',
+      key: 'status:w-1:cp1',
+    });
+
+    // When the final checkpoint completes, stay quiet because the final reply is about to deliver.
+    const spine2 = spine1.map((s) => ({ ...s, status: 'complete' }));
+    t.db.docs.set('work/w-1', mission({ _cp_spine: spine2 }));
+    t.clock.now = CREATED + 240_000;
+    assert.equal(await t.notes.pass(), 0);
+  });
 });

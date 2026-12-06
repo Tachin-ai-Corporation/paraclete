@@ -18,12 +18,24 @@ function normalizeTasks(tasks, cpNumber, log) {
       return false;
     }
     return true;
-  }).map((t) => ({
-    ...t,
-    agent: t.agent || t.organ,
-    task: toStr(t.task || t.instruction || t.description || t.outcome || t.goal || t.summary || ''),
-    ...(t.accept_criteria || t.check ? { accept_criteria: toStr(t.accept_criteria || t.check) } : {}),
-  }));
+  }).map((t) => {
+    const parallelGroup = typeof t.parallel_group === 'string' && t.parallel_group.trim()
+      ? t.parallel_group.trim() : null;
+    const writes = Array.isArray(t.writes)
+      ? t.writes.filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim())
+      : null;
+    const tier = typeof t.tier === 'string' && ['strong', 'fast'].includes(t.tier.trim().toLowerCase())
+      ? t.tier.trim().toLowerCase() : null;
+    return {
+      ...t,
+      agent: t.agent || t.organ,
+      task: toStr(t.task || t.instruction || t.description || t.outcome || t.goal || t.summary || ''),
+      ...(t.accept_criteria || t.check ? { accept_criteria: toStr(t.accept_criteria || t.check) } : {}),
+      ...(parallelGroup ? { parallel_group: parallelGroup } : {}),
+      ...(writes && writes.length > 0 ? { writes } : {}),
+      ...(tier ? { tier } : {}),
+    };
+  });
 }
 
 /**

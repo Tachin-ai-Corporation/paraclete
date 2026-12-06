@@ -285,3 +285,18 @@ test('closing a session sends DELETE and never throws', async () => {
   }
   await createGatewayClient({ url: 'http://127.0.0.1:9', token: 't' }).closeSession('x');
 });
+
+test('callAgent forwards _tier to the gateway request body when set to fast or strong', async () => {
+  const gw = await startFakeGateway({ respond: () => 'ok' });
+  try {
+    const client = createGatewayClient({ url: gw.url, token: gw.token });
+    await client.callAgent('motor', { instruction: 'List items', _tier: 'fast' });
+    await client.callAgent('motor', { instruction: 'Retry on strong', _tier: 'strong' });
+    await client.callAgent('motor', { instruction: 'Default tier' });
+    assert.equal(gw.turns[0].body.tier, 'fast');
+    assert.equal(gw.turns[1].body.tier, 'strong');
+    assert.equal('tier' in gw.turns[2].body, false);
+  } finally {
+    await gw.stop();
+  }
+});

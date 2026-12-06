@@ -70,6 +70,7 @@ import { buildResultPacket } from './result-packet.mjs';
 import { isMilestoneVerdict } from './finalization.mjs';
 import { deriveStepKey, completedStep, recordStep, clearCheckpointSteps } from './step-ledger.mjs';
 import { applyMotorCheck, prepareRetry, withEvidenceWarnings } from './task-outcome.mjs';
+import { DEFAULT_MAX_PARALLEL_TASKS, isCheckpointReadOnly, partitionTaskBatches } from './parallel-safety.mjs';
 
 /** The organs a checkpoint task may run on. Planning and verifying organs never run tasks. */
 export const VALID_TASK_ORGANS = Object.freeze(['motor', 'temporal-research', 'temporal-memory']);
@@ -90,6 +91,7 @@ export const EXECUTOR_DEFAULTS = Object.freeze({
   resourceLedgerRecallLimit: 40, // default; callers pass the contracts value (memory.resource_ledger.recall_limit)
   defaultBranch: 'main', // default; callers pass the contracts value (git.default_branch)
   transitionGuard: 'enforce', // default; callers pass the contracts value (brain.transition_guard)
+  maxParallelTasks: DEFAULT_MAX_PARALLEL_TASKS, // default; callers pass the contracts value (brain.max_parallel_tasks)
 });
 
 // Agent-facing: how to weigh the known-resources block against other sources of an id. A planner
@@ -144,6 +146,12 @@ const merge = (defaults, given) => {
 function readTask(task) {
   const t = task && typeof task === 'object' ? task : {};
   const text = toStr(t.task || t.instruction || '');
+  const parallelGroup = typeof t.parallel_group === 'string' && t.parallel_group.trim() ? t.parallel_group.trim() : null;
+  const writes = Array.isArray(t.writes)
+    ? t.writes.filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim())
+    : [];
+  const tier = typeof t.tier === 'string' && t.tier.trim().toLowerCase() === 'fast' ? 'fast' : 'strong';
+  const briefPart = typeof t.brief_part === 'string' && t.brief_part.trim() ? t.brief_part.trim() : null;
   return {
     organ: typeof t.agent === 'string' && t.agent ? t.agent : null,
     text,
@@ -152,6 +160,10 @@ function readTask(task) {
     stepType: t._step_type || t.step_type || t.type || 'standard',
     optional: t._optional === true,
     intent: typeof t.intent === 'string' && t.intent ? t.intent : 'execute',
+    parallelGroup,
+    writes,
+    tier,
+    briefPart,
   };
 }
 
@@ -410,6 +422,7 @@ export function createCheckpointExecutor(deps = {}) {
       memory_context: envelope.memory_context || null,
       // Checkpoint tasks are execution work: the memory organ gets its memory tools only with this.
       _exec: true,
+      ...(t.tier === 'fast' ? { _tier: 'fast' } : {}),
     };
   }
 
@@ -432,7 +445,7 @@ export function createCheckpointExecutor(deps = {}) {
     }
   }
 
-  async function runTask({ envelope, plan, cpEnv, cpNum, ti, t, step, allResults, cpResults }) {
+  async function runTask({ envelope, plan, cpEnv, cpNum, ti, t, step, allResults, cpResults, deferSharedWrites = false }) {
     const taskNum = ti + 1;
     const prior = [...allResults, ...cpResults];
     const taskId = generateId('w');
@@ -464,11 +477,13 @@ export function createCheckpointExecutor(deps = {}) {
     };
     await save(tEnv);
     await writeHistory(taskId, null, 'active', 'brain', `CP${cpNum} Task ${taskNum}: ${t.organ}`);
-    cpEnv.children = [...(cpEnv.children || []), taskId];
-    cpEnv.updated_at = at;
-    await save(cpEnv);
+    if (!deferSharedWrites) {
+      cpEnv.children = [...(cpEnv.children || []), taskId];
+      cpEnv.updated_at = at;
+      await save(cpEnv);
+    }
 
-    log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: ${t.organ} — ${t.text.substring(0, 60)}`);
+    log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: ${t.organ}${t.tier === 'fast' ? ' (tier=fast)' : ''} — ${t.text.substring(0, 60)}`);
     const payload = buildPayload({ envelope, plan, cpNum, t, allResults, cpResults });
 
     let checked = applyMotorCheck(await dispatch(t.organ, payload), { organ: t.organ, taskText: t.text });
@@ -477,10 +492,15 @@ export function createCheckpointExecutor(deps = {}) {
     let result = first.result;
 
     // One retry for a required task. An optional task's failure is reported, not retried.
+    // A task that ran on the fast tier escalates to the strong tier on retry so capability is never
+    // sacrificed for latency.
     if (!result.success && !t.optional) {
+      const escalated = payload._tier === 'fast';
+      if (escalated) log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: escalating retry from fast tier to strong tier`);
       log('WARN', `[checkpoint-executor] CP${cpNum} Task ${taskNum} failed (${t.organ}): ${result.error}. Retrying`);
       checked = applyMotorCheck(await dispatch(t.organ, {
         ...payload,
+        ...(escalated ? { _tier: 'strong' } : {}),
         instruction: `${payload.instruction}\n\n[RETRY] Previous attempt failed: ${result.error}. ${RETRY_GUIDANCE}${first.nudges}`,
         prior_results_context: [
           payload.prior_results_context,
@@ -503,7 +523,7 @@ export function createCheckpointExecutor(deps = {}) {
       ok ? `Completed (${result.durationMs || 0}ms)` : `Failed: ${error}`,
       { actor: t.organ, event: ok ? {} : { error } });
 
-    captureResources(envelope, tEnv.output, step);
+    if (!deferSharedWrites) captureResources(envelope, tEnv.output, step);
     const notePath = writeStepNote(envelope, cpNum, taskNum, tEnv.title, result);
 
     const row = {
@@ -530,7 +550,7 @@ export function createCheckpointExecutor(deps = {}) {
     });
     Object.assign(row, { summary: pkt.summary, ref: pkt.ref, bytes: pkt.bytes, shape: pkt.shape });
     log('INFO', `[TELEMETRY] result_packet step=${step} shape=${pkt.shape} bytes=${pkt.bytes} summary_chars=${pkt.summary.length} ref=${taskId}`);
-    return { row, fullOutput: toStr(result.output || result.error || ''), taskId, error };
+    return { row, fullOutput: toStr(result.output || result.error || ''), taskId, error, output: tEnv.output };
   }
 
   // ---- The approval gate ----
@@ -692,7 +712,7 @@ export function createCheckpointExecutor(deps = {}) {
     }
   }
 
-  async function verify({ envelope, cpEnv, cpNum, cpResults, fullOutputs, allResults }) {
+  async function verify({ envelope, cpEnv, cpNum, cpResults, fullOutputs, allResults, isFinalCheckpoint = true, readOnlyCheckpoint = false }) {
     // A checkpoint is always judged: one planned without criteria is judged on its stated outcome.
     const criteria = toStr(cpEnv.accept_criteria)
       || `The checkpoint's stated outcome is achieved: "${toStr(cpEnv.instruction).substring(0, 300)}". The task outputs show concrete evidence that it was produced.`;
@@ -711,6 +731,8 @@ export function createCheckpointExecutor(deps = {}) {
         // simply because the sole part is marked load_bearing. Only mutating or destructive
         // load-bearing parts elevate a routine checkpoint into a separate adversarial attack turn.
         loadBearing: (envelope._brief?.parts || []).some((part) => part && part.load_bearing && part.risk !== 'none'),
+        isFinalCheckpoint,
+        readOnlyCheckpoint,
         readToolResult,
         log,
       });
@@ -777,14 +799,140 @@ export function createCheckpointExecutor(deps = {}) {
     if (firstTask > 0) await reclaimRows({ allResults, cpNum, firstTask, cpResults, fullOutputs });
     let cpFailed = false;
 
-    for (let ti = firstTask; ti < tasks.length; ti++) {
+    const memoryScoped = isMemoryScoped(envelope);
+    const briefParts = Array.isArray(envelope._brief?.parts) ? envelope._brief.parts : [];
+    const batches = partitionTaskBatches(tasks, firstTask, {
+      briefParts,
+      isMemoryScoped: memoryScoped,
+      validOrgans: VALID_TASK_ORGANS,
+      maxParallel: s.maxParallelTasks,
+      log,
+    });
+
+    async function replayIfDone(ti, t, step, key) {
+      const done = completedStep(envelope.step_ledger, key);
+      if (!done) return null;
+      const recorded = done.ref ? await load(done.ref) : null;
+      const output = recorded && recorded.status === 'complete' ? toStr(recorded.output) : '';
+      log('INFO', `[checkpoint-executor] CP${cpNum} Task ${ti + 1}: already completed, replaying${output ? ' its recorded output' : ''}`);
+      return {
+        row: {
+          step,
+          agent: t.organ,
+          task: t.text.substring(0, 200),
+          result: output
+            ? `[REPLAYED] Step already completed; its recorded output follows.\n${smartTruncate(output, s.ctxAgentStep)}`
+            : `[REPLAYED] Step already completed (${done.status})`,
+          success: true,
+          durationMs: done.durationMs || 0,
+          replayed: true,
+          ...(done.ref ? { ref: done.ref } : {}),
+        },
+        fullOutput: output || null,
+      };
+    }
+
+    for (const batch of batches) {
+      if (batch.parallel && batch.indices.length > 1) {
+        const prepared = [];
+        const byIndex = new Map();
+        for (const ti of batch.indices) {
+          const t = readTask(tasks[ti]);
+          const step = `${cpNum}.${ti + 1}`;
+          const key = deriveStepKey(envelope.id, cpNum, 'cp_task', `${ci}.${ti}.${t.organ}`, envelope.iteration);
+          const replayed = await replayIfDone(ti, t, step, key);
+          if (replayed) {
+            byIndex.set(ti, { replayed: true, step, t, ...replayed });
+          } else {
+            prepared.push({ ti, t, step, key });
+          }
+        }
+
+        if (prepared.length === 0) {
+          for (const ti of batch.indices) {
+            const entry = byIndex.get(ti);
+            cpResults.push(entry.row);
+            if (entry.fullOutput) fullOutputs.push({ step: entry.step, agent: entry.t.organ, output: entry.fullOutput });
+          }
+          continue;
+        }
+
+        const priorSnapshot = [...cpResults];
+        if (prepared.length > 1) {
+          log('INFO', `[TELEMETRY] parallel_batch mission=${envelope.id} cp=${cpNum} size=${prepared.length} group=${batch.group} steps=${prepared.map((x) => x.step).join(',')}`);
+        }
+        const settled = await Promise.allSettled(prepared.map((item) => runTask({
+          envelope, plan, cpEnv, cpNum, ti: item.ti, t: item.t, step: item.step,
+          allResults, cpResults: priorSnapshot, deferSharedWrites: true,
+        })));
+
+        for (let k = 0; k < prepared.length; k++) {
+          const item = prepared[k];
+          const res = settled[k];
+          if (res.status === 'fulfilled') {
+            byIndex.set(item.ti, { replayed: false, ...item, ran: res.value });
+          } else {
+            const msg = res.reason?.message || String(res.reason || 'parallel task failed');
+            log('WARN', `[checkpoint-executor] CP${cpNum} Task ${item.ti + 1} threw in parallel batch: ${msg}`);
+            byIndex.set(item.ti, {
+              replayed: false,
+              ...item,
+              ran: {
+                row: { step: item.step, agent: item.t.organ, task: item.t.text.substring(0, 200), result: `[FAILED] ${msg}`, success: false, durationMs: 0 },
+                fullOutput: msg,
+                taskId: null,
+                error: msg,
+                output: null,
+              },
+            });
+          }
+        }
+
+        // Atomic post-batch reduction strictly in ascending task-index order.
+        const newChildren = [];
+        for (const ti of batch.indices) {
+          const entry = byIndex.get(ti);
+          if (entry.replayed) {
+            cpResults.push(entry.row);
+            if (entry.fullOutput) fullOutputs.push({ step: entry.step, agent: entry.t.organ, output: entry.fullOutput });
+            continue;
+          }
+          const { ran, step, key, t } = entry;
+          if (ran.taskId) newChildren.push(ran.taskId);
+          if (ran.output) captureResources(envelope, ran.output, step);
+          cpResults.push(ran.row);
+          fullOutputs.push({ step, agent: t.organ, output: ran.fullOutput });
+          envelope.step_ledger = recordStep(envelope.step_ledger, key, {
+            success: ran.row.success, error: ran.error, durationMs: ran.row.durationMs, cp: cpNum, ref: ran.taskId,
+          }, iso());
+          if (!ran.row.success) cpFailed = true;
+        }
+        if (newChildren.length > 0) {
+          cpEnv.children = [...(cpEnv.children || []), ...newChildren];
+          cpEnv.updated_at = iso();
+          await save(cpEnv);
+        }
+        const lastTi = batch.indices[batch.indices.length - 1];
+        envelope._cp_progress = {
+          checkpointIndex: ci,
+          taskIndex: lastTi + 1 < tasks.length ? lastTi + 1 : lastTi,
+          allResults: [...allResults, ...cpResults],
+          checkpoints: plan,
+        };
+        envelope.updated_at = iso();
+        await save(envelope);
+        if (cpFailed) break;
+        continue;
+      }
+
+      const ti = batch.indices[0];
       const t = readTask(tasks[ti]);
       const taskNum = ti + 1;
       const step = `${cpNum}.${taskNum}`;
 
       // The memory boundary: a memory-scoped mission changes only the memory layers. Its tasks run
       // on the memory organs, and it may not open an approval gate.
-      if (isMemoryScoped(envelope)) {
+      if (memoryScoped) {
         const fence = fenceMemoryTask({ stepType: t.stepType, taskAgent: t.organ });
         if (fence.action === 'reroute') {
           log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: [memory-scope] ${fence.reason}`);
@@ -809,24 +957,10 @@ export function createCheckpointExecutor(deps = {}) {
       // The step ledger: a task that already completed in this iteration is replayed, with the
       // output its task envelope recorded, so the verifier still sees the real result.
       const key = deriveStepKey(envelope.id, cpNum, 'cp_task', `${ci}.${ti}.${t.organ}`, envelope.iteration);
-      const done = completedStep(envelope.step_ledger, key);
-      if (done) {
-        const recorded = done.ref ? await load(done.ref) : null;
-        const output = recorded && recorded.status === 'complete' ? toStr(recorded.output) : '';
-        log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: already completed, replaying${output ? ' its recorded output' : ''}`);
-        cpResults.push({
-          step,
-          agent: t.organ,
-          task: t.text.substring(0, 200),
-          result: output
-            ? `[REPLAYED] Step already completed; its recorded output follows.\n${smartTruncate(output, s.ctxAgentStep)}`
-            : `[REPLAYED] Step already completed (${done.status})`,
-          success: true,
-          durationMs: done.durationMs || 0,
-          replayed: true,
-          ...(done.ref ? { ref: done.ref } : {}),
-        });
-        if (output) fullOutputs.push({ step, agent: t.organ, output });
+      const replayed = await replayIfDone(ti, t, step, key);
+      if (replayed) {
+        cpResults.push(replayed.row);
+        if (replayed.fullOutput) fullOutputs.push({ step, agent: t.organ, output: replayed.fullOutput });
         continue;
       }
 
@@ -862,7 +996,16 @@ export function createCheckpointExecutor(deps = {}) {
 
     // ---- The milestone ----
     if (!cpFailed) {
-      const review = await verify({ envelope, cpEnv, cpNum, cpResults, fullOutputs, allResults });
+      const review = await verify({
+        envelope,
+        cpEnv,
+        cpNum,
+        cpResults,
+        fullOutputs,
+        allResults,
+        isFinalCheckpoint: ci === plan.length - 1,
+        readOnlyCheckpoint: isCheckpointReadOnly(tasks, briefParts),
+      });
       if (review.row) cpResults.push(review.row);
       if (review.needsReview) cpEnv.needs_review = true;
       if (!review.passed) {

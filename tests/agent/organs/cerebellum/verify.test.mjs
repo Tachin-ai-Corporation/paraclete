@@ -360,4 +360,25 @@ describe('the adversarial pass', () => {
     const r = await verifyMilestone(base(v.callAgent, highStakes));
     assert.deepEqual(r.caveats, ['One field resolves at runtime.', CAVEATS.attackInconclusive]);
   });
+
+  it('defers the adversarial pass on an intermediate strictly read-only checkpoint, but keeps it on final or mutating checkpoints', async () => {
+    const intermediateReadOnly = verifier([pass()]);
+    const r1 = await verifyMilestone(base(intermediateReadOnly.callAgent, {
+      ...highStakes, isFinalCheckpoint: false, readOnlyCheckpoint: true,
+    }));
+    assert.equal(r1.verdict, 'met');
+    assert.deepEqual(r1.trail, ['first:PASS']);
+
+    const finalReadOnly = verifier([pass(), pass()]);
+    const r2 = await verifyMilestone(base(finalReadOnly.callAgent, {
+      ...highStakes, isFinalCheckpoint: true, readOnlyCheckpoint: true,
+    }));
+    assert.deepEqual(r2.trail, ['first:PASS', 'attack:PASS'], 'final deliverable always gets adversarial attack');
+
+    const intermediateMutating = verifier([pass(), pass()]);
+    const r3 = await verifyMilestone(base(intermediateMutating.callAgent, {
+      ...highStakes, isFinalCheckpoint: false, readOnlyCheckpoint: false,
+    }));
+    assert.deepEqual(r3.trail, ['first:PASS', 'attack:PASS'], 'mutating intermediate checkpoint always gets adversarial attack');
+  });
 });

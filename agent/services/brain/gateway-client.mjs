@@ -262,6 +262,7 @@ export function createGatewayClient({
         { role: 'user', content: renderTaskMessage(payload, { missionDir }) },
       ],
       exec: payload._exec === true,
+      ...(payload._tier === 'fast' || payload._tier === 'strong' ? { tier: payload._tier } : {}),
     });
     if (!res.ok) {
       return { success: false, output: null, error: res.error, durationMs: res.durationMs, ...(res.timedOut ? { timedOut: true } : {}) };
