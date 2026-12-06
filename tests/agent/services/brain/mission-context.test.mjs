@@ -3,7 +3,7 @@
 // digest, fetching a result's full content by ref, and the blackboard in the mission tree.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { start as startFirestore } from '../../../fakes/firestore-server.mjs';
@@ -109,4 +109,38 @@ test('the blackboard is written into the mission tree, never fatally', () => {
   assert.match(text, /\[1\.1\] motor/);
   mc.writeBlackboard({ id: 'w-2', type: 'C' }, [], 1);
   assert.equal(existsSync(join(missionsRoot, 'w-2')), false, 'only a mission has one');
+});
+
+test('hydrate reads mission working-tree files via file:<path> with pagination, and blocks traversal or binary files', async () => {
+  const { mc, missionsRoot } = context();
+  const dir = join(missionsRoot, 'w-files');
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  writeFileSync(join(dir, 'report.md'), 'Alpha '.repeat(20) + 'END');
+  writeFileSync(join(dir, 'sub', 'notes.md'), 'Nested evidence');
+  writeFileSync(join(dir, 'bin.dat'), Buffer.from([0, 1, 2, 3]));
+  writeFileSync(join(dir, 'MISSION.md'), 'blackboard');
+
+  const listed = mc.listWorkspaceFiles('w-files');
+  assert.ok(listed.some((f) => f.path === 'report.md'));
+  assert.ok(listed.some((f) => f.path === 'sub/notes.md'));
+  assert.ok(!listed.some((f) => f.path === 'MISSION.md'), 'MISSION.md is excluded from deliverable list');
+
+  // Small maxChars context to verify pagination footer and @offset continuation
+  const smallMc = createMissionContext({
+    store: createEnvelopeStore({ db, clock: () => NOW }),
+    vertexText: { async transform() { return null; } },
+    settings: { ...settings, hydrate: { maxRefs: 10, maxChars: 40 } },
+    missionDir: (id) => join(missionsRoot, id),
+  });
+  const env = { id: 'w-files' };
+  const results = [];
+  assert.equal(await smallMc.hydrate(env, ['file:report.md', 'file:sub/notes.md', 'file:../outside.txt', 'file:bin.dat'], results), 'fetched');
+  assert.match(results[0].result, /\[FULL CONTENT ref=file:report\.md\]\nAlpha /);
+  assert.match(results[0].result, /request "file:report\.md@40" for the next chunk/);
+  assert.equal(results[1].result, '[FULL CONTENT ref=file:sub/notes.md]\nNested evidence');
+  assert.match(results[2].result, /path escapes mission working tree/);
+  assert.match(results[3].result, /binary file/);
+
+  assert.equal(await smallMc.hydrate(env, ['file:report.md@40'], results), 'fetched');
+  assert.match(results[4].result, /\[FULL CONTENT ref=file:report\.md@40\]/);
 });

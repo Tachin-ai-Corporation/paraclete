@@ -102,11 +102,14 @@ export function extractFailSummary(output) {
       }
       return args.reasoning || '';
     } catch {
-      // Regex fallback for truncated JSON
-      const reasoningMatch = rawArgs.match(/"reasoning"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/);
-      if (reasoningMatch) {
+      // Regex fallback for truncated JSON (closed or unterminated string before truncation cutoff)
+      const reasoningMatch = rawArgs.match(/"reasoning"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"?/)
+        || rawArgs.match(/"evidence"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"?/);
+      if (reasoningMatch && reasoningMatch[1].trim()) {
         return reasoningMatch[1].replace(/\\"/g, '"').replace(/\\n/g, '\n');
       }
+      const trimmed = rawArgs.trim();
+      if (trimmed) return trimmed.slice(0, 600);
     }
   }
 

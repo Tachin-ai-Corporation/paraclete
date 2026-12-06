@@ -168,6 +168,36 @@ export async function buildGateway(runtime, deps = {}) {
 }
 
 /**
+ * Raises Node's built-in Undici global dispatcher headersTimeout and bodyTimeout so long single-step
+ * Vertex AI thinking calls via global fetch (@google/genai) are not cut off at Undici's 300s default.
+ * On Node 22/24 the dispatcher is initialized lazily on the first fetch call, and @google/genai's
+ * internal Symbol check does not reach into Agent's Pool options, so replacing the dispatcher with a
+ * fresh Agent of the same constructor sets the timeout cleanly without adding an external dependency.
+ *
+ * @param {number} timeoutMs
+ * @param {Function} [log]
+ * @returns {boolean}
+ */
+export function raiseFetchTimeouts(timeoutMs, log = () => {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return false;
+  const sym1 = Symbol.for('undici.globalDispatcher.1');
+  const sym2 = Symbol.for('undici.globalDispatcher.2');
+  const current = globalThis[sym1] || globalThis[sym2];
+  const AgentCtor = current?.constructor;
+  if (typeof AgentCtor !== 'function') return false;
+  try {
+    const next = new AgentCtor({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+    if (globalThis[sym1]) globalThis[sym1] = next;
+    if (globalThis[sym2]) globalThis[sym2] = next;
+    log('INFO', `fetch dispatcher timeouts raised to ${timeoutMs}ms`);
+    return true;
+  } catch (err) {
+    log('WARN', `could not raise fetch dispatcher timeouts: ${err.message}`);
+    return false;
+  }
+}
+
+/**
  * Starts the gateway: runtime, build, listen, and a clean close on SIGTERM or SIGINT.
  *
  * @param {object}   [deps]
@@ -178,6 +208,8 @@ export async function buildGateway(runtime, deps = {}) {
 export async function main({ createRuntime = createServiceRuntime, processRef = process, ...deps } = {}) {
   const runtime = createRuntime({ service: 'gateway' });
   const gateway = await buildGateway(runtime, deps);
+  // buildGateway already read Firestore over fetch, so the global Undici dispatcher is initialized.
+  raiseFetchTimeouts(Math.max(660_000, runtime.contracts?.brain?.gateway_timeout_ms || 0), runtime.log);
   const { address, port } = await gateway.listen();
   runtime.log('INFO', `listening on ${address}:${port}`);
 

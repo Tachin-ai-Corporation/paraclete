@@ -103,8 +103,11 @@ own checkpoint plan: the playbook shapes the plan, it never replaces it.
 Each result reaches you as a summary and a `ref` to the full content, with its size and shape. A list
 summary names its items; a tool result keeps the answer and leaves out the log. Decide from the
 summary when it is enough. When it genuinely is not, put the ref in `request_context` and the brain
-returns the full content next turn. Never re-run or re-plan work only to see a result you can read by
-ref.
+returns the full content next turn. When a task writes a substantial report or evidence file to the
+mission working tree, put `file:<relative-path>` in `request_context` (for example
+`["file:rca-report.md"]`) to read that verified artifact verbatim before calling `synthesize` — never
+synthesize blind from truncated summaries and never re-plan or re-run work only to see a result or file
+you can read by ref.
 
 ### Continued turns
 

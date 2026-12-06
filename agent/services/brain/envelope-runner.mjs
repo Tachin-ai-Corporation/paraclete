@@ -503,7 +503,7 @@ export function createEnvelopeRunner(deps) {
       // ---- The full content of results the cortex asked for by ref ----
       if (Array.isArray(decision.request_context) && decision.request_context.length > 0) {
         const fetched = await missionContext.hydrate(env, decision.request_context, priorResults);
-        if (fetched === 'fetched') continue; // decide again with the content in view
+        if (fetched === 'fetched' || action === 'request_context') continue; // decide again with the content in view
       }
 
       // One self-unblock checkpoint_plan is allowed when awaiting_unblock (as SELF_UNBLOCK_CHECK

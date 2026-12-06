@@ -208,4 +208,10 @@ describe('the verdict comes from the gateway\'s log only', () => {
       + '\n---\n[TOOL EXECUTION LOG]\n[TOOL] report_fail({"reasoning":"no evidence","recommendation":"show it"}) → recorded\n[END TOOL LOG]';
     assert.equal(extractVerdict(output), 'FAIL');
   });
+
+  it('extractFailSummary recovers non-empty reasoning when report_fail JSON is truncated mid-string', async () => {
+    const { extractFailSummary } = await import('../../../../agent/organs/cerebellum/verdict.mjs');
+    const truncated = '\n---\n[TOOL EXECUTION LOG]\n[TOOL] report_fail({"reasoning":"Synthesis contradicted rca-report.md on issue 2 and omitted the cutoff) → recorded\n[END TOOL LOG]';
+    assert.match(extractFailSummary(truncated), /Synthesis contradicted rca-report\.md/);
+  });
 });

@@ -4,8 +4,8 @@
 // results list; fetching a result's full content when the cortex asks for it by ref; and the mission
 // blackboard written into the mission tree. The decide loop in envelope-runner.mjs calls these.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { toStr } from '../../providers/to-str.mjs';
 import { smartTruncate } from '../../providers/vertex-text.mjs';
@@ -164,11 +164,80 @@ export function createMissionContext({ store, vertexText, settings, missionDir =
   }
 
   /**
+   * Lists readable text/report files in the mission's working tree (newest modified first), so the
+   * brain can tell the cortex which deliverables are available to hydrate verbatim via `file:<path>`.
+   */
+  function listWorkspaceFiles(missionId, limit = 12) {
+    if (!missionId || typeof missionDir !== 'function') return [];
+    const root = resolve(missionDir(missionId));
+    if (!existsSync(root)) return [];
+    const out = [];
+    const walk = (dir, prefix, depth) => {
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'missions') continue;
+        if (prefix === '' && entry.name === 'MISSION.md') continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (depth < 2) walk(fullPath, rel, depth + 1);
+        } else if (entry.isFile()) {
+          try {
+            const st = statSync(fullPath);
+            if (st.size > 0) out.push({ path: rel, bytes: st.size, mtimeMs: st.mtimeMs });
+          } catch { /* skip unreadable */ }
+        }
+      }
+    };
+    walk(root, '', 0);
+    return out
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, limit)
+      .map(({ path, bytes }) => ({ path, bytes }));
+  }
+
+  /**
+   * Reads a file from the mission working tree for `file:<relpath>[@<offset>]`, strictly confined
+   * inside the mission directory. Supports pagination via `@<offset>` for files exceeding maxChars.
+   */
+  function readWorkspaceFileRef(envelope, ref, maxChars) {
+    if (typeof missionDir !== 'function') {
+      return `[the content of ${ref} could not be read: mission working tree is unavailable]`;
+    }
+    const spec = ref.slice('file:'.length);
+    const atIdx = spec.lastIndexOf('@');
+    let relPath = spec;
+    let offset = 0;
+    if (atIdx > 0 && /^\d+$/.test(spec.slice(atIdx + 1))) {
+      relPath = spec.slice(0, atIdx);
+      offset = Number.parseInt(spec.slice(atIdx + 1), 10);
+    }
+    const cleanRel = relPath.replace(/^\/+/, '');
+    const root = resolve(missionDir(envelope.id));
+    const target = resolve(root, cleanRel);
+    if (!cleanRel || (target !== root && !target.startsWith(`${root}${sep}`))) {
+      return `[the content of ${ref} could not be read: path escapes mission working tree]`;
+    }
+    const buf = readFileSync(target);
+    if (buf.subarray(0, 8192).includes(0)) {
+      return `[the content of ${ref} could not be read: binary file]`;
+    }
+    const raw = buf.toString('utf8');
+    const start = Math.min(Math.max(0, offset), raw.length);
+    const end = Math.min(raw.length, start + maxChars);
+    const slice = raw.slice(start, end);
+    if (end < raw.length) {
+      return `${slice}\n\n[truncated at ${end} of ${raw.length} chars — request "file:${cleanRel}@${end}" for the next chunk]`;
+    }
+    return slice;
+  }
+
+  /**
    * The full content of the refs the cortex named in request_context, appended to the results. Each
    * ref is fetched at most once per mission, at most hydrate.maxRefs per mission, each cut to
-   * hydrate.maxChars. A task's output comes back with its stored tool results restored in place of
-   * their digests: a digested read-back read as "truncated" once sent a mission that had passed every
-   * checkpoint back to planning four times.
+   * hydrate.maxChars. Supports stored tool results (`tool_results/<id>`), task envelopes (`<id>`),
+   * and mission working-tree files (`file:<relative-path>[@<offset>]`).
    *
    * @param {object} envelope
    * @param {string[]} refs
@@ -188,7 +257,9 @@ export function createMissionContext({ store, vertexText, settings, missionDir =
     for (const ref of toFetch) {
       let full = '';
       try {
-        if (ref.startsWith(`${TOOL_RESULTS_COLLECTION}/`)) {
+        if (ref.startsWith('file:')) {
+          full = readWorkspaceFileRef(envelope, ref, maxChars);
+        } else if (ref.startsWith(`${TOOL_RESULTS_COLLECTION}/`)) {
           full = (await readStored(ref)) || '';
         } else {
           const doc = await store.firestoreRead(COLLECTIONS.work, ref);
@@ -198,7 +269,8 @@ export function createMissionContext({ store, vertexText, settings, missionDir =
         full = `[the content of ${ref} could not be read: ${e.message}]`;
       }
       envelope._hydrated_refs.push(ref);
-      priorResults.push({ agent: 'system', task: `full content (ref=${ref})`, result: `[FULL CONTENT ref=${ref}]\n${full.slice(0, maxChars)}`, success: true });
+      const body = ref.startsWith('file:') ? full : full.slice(0, maxChars);
+      priorResults.push({ agent: 'system', task: `full content (ref=${ref})`, result: `[FULL CONTENT ref=${ref}]\n${body}`, success: true });
       log('INFO', `[TELEMETRY] context_hydrated mission=${envelope.id} ref=${ref} bytes=${full.length}`);
     }
     if (toFetch.length > 0) return 'fetched';
@@ -226,5 +298,5 @@ export function createMissionContext({ store, vertexText, settings, missionDir =
     }
   }
 
-  return { compact, hydrate, writeBlackboard };
+  return { compact, hydrate, listWorkspaceFiles, writeBlackboard };
 }

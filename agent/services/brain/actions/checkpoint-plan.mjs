@@ -92,6 +92,13 @@ export async function handleCheckpointPlan(ctx, deps) {
   const implicitReshape = !forceFullReplan && passedThisRun(spine, priorResults);
   const hasFailure = Boolean(spine?.some((s) => s?.status === 'failed'));
   const hasComplete = Boolean(spine?.some((s) => s?.status === 'complete'));
+  const workspaceFilesHint = () => {
+    const files = deps.missionContext?.listWorkspaceFiles?.(envelope.id) || [];
+    if (files.length === 0) return '';
+    const list = files.slice(0, 8).map((f) => `file:${f.path} (${Math.max(1, Math.round(f.bytes / 1024))} KB)`).join(', ');
+    return ` To read a report or evidence file written to the mission working tree verbatim before synthesizing, include its "file:<path>" ref in "request_context" (recent files: ${list}).`;
+  };
+
   if (spine && (forceFullReplan || implicitReshape) && hasComplete && !hasFailure) {
     const passRefs = [...new Set((priorResults || []).filter((r) => r?.ref && r.success).map((r) => r.ref))].slice(0, 6);
     const fullRefs = [...new Set((priorResults || []).flatMap((r) => storedResultRefs(toStr(r?.result))))].slice(0, 8);
@@ -100,7 +107,7 @@ export async function handleCheckpointPlan(ctx, deps) {
       continue: true,
       priorResultsAppend: [{
         agent: 'system',
-        result: `[SYSTEM] Re-plan refused: the checkpoints run so far all PASSED verification and none failed, so a new plan would discard verified work and run the mission again. Return "synthesize" and write the answer now, or "synthesize_with_failure" if the verified work does not meet the request. If a passed task's summary is not enough to write it, name its ref in "request_context"${passRefs.length ? ` (${passRefs.join(', ')})` : ''} to fetch the full output. A large tool result inside a task's log is a DIGEST of a stored result, not a cut: its own ref returns it word for word${fullRefs.length ? ` (${fullRefs.join(', ')})` : ''}. Do NOT re-plan to re-observe a result you can read.`,
+        result: `[SYSTEM] Re-plan refused: the checkpoints run so far all PASSED verification and none failed, so a new plan would discard verified work and run the mission again. Return "synthesize" and write the answer now, or "synthesize_with_failure" if the verified work does not meet the request. If a passed task's summary is not enough to write it, name its ref in "request_context"${passRefs.length ? ` (${passRefs.join(', ')})` : ''} to fetch the full output. A large tool result inside a task's log is a DIGEST of a stored result, not a cut: its own ref returns it word for word${fullRefs.length ? ` (${fullRefs.join(', ')})` : ''}.${workspaceFilesHint()} Do NOT re-plan to re-observe a result you can read.`,
       }],
       // Turns a further checkpoint_plan into synthesize. A turn that fetches context does not use it
       // up, and any later refusal re-arms it while the spine still says every checkpoint passed.
@@ -407,7 +414,7 @@ export async function handleCheckpointPlan(ctx, deps) {
     const fullRefs = [...new Set(results.flatMap((r) => storedResultRefs(toStr(r?.result))))].slice(0, 8);
     append.push({
       agent: 'system',
-      result: `[SYSTEM] All ${checkpoints.length} checkpoint(s) PASSED verification: the work is DONE. Return "synthesize" now and write the answer from your result summaries. If you need a task's FULL output to write it, name its ref in "request_context"${passRefs.length ? ` (${passRefs.join(', ')})` : ''} and it will be fetched for you. A large tool result inside a task's log is a DIGEST of a stored result, not a cut: its own ref returns it word for word${fullRefs.length ? ` (${fullRefs.join(', ')})` : ''}. Do NOT re-plan or re-run verified work to re-observe a result you can already read.`,
+      result: `[SYSTEM] All ${checkpoints.length} checkpoint(s) PASSED verification: the work is DONE. Return "synthesize" now and write the answer from your result summaries. If you need a task's FULL output to write it, name its ref in "request_context"${passRefs.length ? ` (${passRefs.join(', ')})` : ''} and it will be fetched for you. A large tool result inside a task's log is a DIGEST of a stored result, not a cut: its own ref returns it word for word${fullRefs.length ? ` (${fullRefs.join(', ')})` : ''}.${workspaceFilesHint()} Do NOT re-plan or re-run verified work to re-observe a result you can already read.`,
     });
   }
 
