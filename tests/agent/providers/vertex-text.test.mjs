@@ -231,6 +231,14 @@ describe('createVertexText', () => {
     assert.equal(vertex.calls.length, 0);
     assert.equal(await vtx.generateTitle('Build the quarterly revenue report', 'mission'), 'Quarterly revenue report');
   });
+
+  it('enforceSchema passes configured enforceSchemaMaxTokens (default 16384) to generationConfig', async () => {
+    const vertex = fakeVertex([reply('{"action":"synthesize","synthesis":"ok"}')]);
+    const vtx = client(vertex, { enforceSchemaMaxTokens: 16384 });
+    const out = await vtx.enforceSchema('not json at all', 'decide');
+    assert.equal(out.action, 'synthesize');
+    assert.equal(vertex.calls[0].body.generationConfig.maxOutputTokens, 16384);
+  });
 });
 
 describe('pure helpers', () => {

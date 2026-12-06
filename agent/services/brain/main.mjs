@@ -124,6 +124,7 @@ export function buildBrain(runtime, deps = {}) {
     model: serviceModels.utility,
     timeoutMs: contracts.utility.timeout_ms,
     enforceSchemaTimeoutMs: contracts.utility.enforce_schema_timeout_ms,
+    enforceSchemaMaxTokens: contracts.utility.max_tokens.schema,
     enforceSchemaMaxAttempts: contracts.utility.enforce_schema_max_attempts,
     logger: (level, message) => log(level, message),
     getAccessToken: runtime.getAccessToken,
