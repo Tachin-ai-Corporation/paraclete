@@ -270,7 +270,7 @@ export function createMissionContext({ store, vertexText, settings, missionDir =
       }
       envelope._hydrated_refs.push(ref);
       const body = ref.startsWith('file:') ? full : full.slice(0, maxChars);
-      priorResults.push({ agent: 'system', task: `full content (ref=${ref})`, result: `[FULL CONTENT ref=${ref}]\n${body}`, success: true });
+      priorResults.push({ agent: 'system', task: `full content (ref=${ref})`, result: `[FULL CONTENT ref=${ref}]\n${body}`, success: true, hydrated: true });
       log('INFO', `[TELEMETRY] context_hydrated mission=${envelope.id} ref=${ref} bytes=${full.length}`);
     }
     if (toFetch.length > 0) return 'fetched';

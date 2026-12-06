@@ -167,19 +167,22 @@ test('the decide blocks are ordered boot, mission, working state; the envelope s
   });
 });
 
-test('a delta carries only results past the watermark, summaries in place of results, each capped', () => {
+test('a delta carries only results past the watermark, summaries in place of results, each capped except hydrated request_context', () => {
+  const fullReport = `[FULL CONTENT ref=file:report.md]\n${'z'.repeat(10000)}`;
   const p = decidePayload({
     envelope: envelope(),
     priorResults: [
       { agent: 'motor', result: 'old' },
       { agent: 'motor', result: 'x'.repeat(5000), summary: 'a list of 3 items', ref: 'w-t1' },
       { agent: 'motor', result: 'y'.repeat(5000) },
+      { agent: 'system', task: 'full content (ref=file:report.md)', result: fullReport, success: true, hydrated: true },
     ],
   });
   const delta = JSON.parse(decideDeltaBlocks(p, 1)[0].text);
-  assert.equal(delta.new_results.length, 2);
+  assert.equal(delta.new_results.length, 3);
   assert.deepEqual(delta.new_results[0], { agent: 'motor', ref: 'w-t1', result: 'a list of 3 items' });
   assert.ok(delta.new_results[1].result.length < 2100);
+  assert.equal(delta.new_results[2].result, fullReport, 'hydrated request_context survives continued-session delta uncapped');
 });
 
 test('the prefrontal\'s analyze request: context as system blocks, the payload as the turn', () => {

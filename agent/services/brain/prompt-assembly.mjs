@@ -443,6 +443,11 @@ export function decideDeltaBlocks(p, sentUpto = 0) {
       const { summary, result: _result, ...rest } = r;
       return { ...rest, result: summary };
     }
+    // Hydrated request_context entries are already bounded by organ_context.hydrate_max_chars;
+    // capping them to DELTA_RESULT_CHARS would defeat request_context on continued sessions.
+    if (r.hydrated || (typeof r.result === 'string' && r.result.startsWith('[FULL CONTENT ref='))) {
+      return r;
+    }
     return { ...r, result: typeof r.result === 'string' ? smartTruncate(r.result, DELTA_RESULT_CHARS) : r.result };
   });
   return [{
