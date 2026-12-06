@@ -273,6 +273,48 @@ gets it.
 - **An instance is not the source of truth.** What the product should be lives in the build plan, the
   product rules and the code, not in whatever a running instance currently does.
 
+### Running generic upgrade cycles with live agents as test cases
+
+When iterating on a real use case against a live test instance (whether your dev instance or a
+developer-designated test instance), follow the same closed loop every cycle so improvements stay
+generic and instances never drift from `main`:
+
+1. **Observe read-only evidence.** Inspect the mission's work envelopes, service journals
+   (`paraclete-brain`, `paraclete-gateway`, `paraclete-mouth`), and telemetry
+   (`brain-telemetry-read`). Never edit `/opt/paraclete/...` on the VM and never patch Firestore
+   documents, memory, or prompts by hand to make a run pass.
+2. **Diagnose the generic root cause and map it to one repo layer.** Before writing code, identify
+   *where* in the repo the defect lives using [docs/concepts/MODULE_CHARTER.md](docs/concepts/MODULE_CHARTER.md):
+   - Runtime execution, transport/timeouts, hydration, safety fences, verification, or delivery
+     mechanics → `agent/` and shared bounds in `config/contracts.json`.
+   - Cross-role organ behavior or generic capabilities → `prompts/` or `skills/`.
+   - Role-specific tools or playbooks → `roles/<id>/` (only when general to that role across any
+     organization; never hardcode an organization's domains, project IDs, accounts, folder IDs, or
+     ticket fixtures).
+3. **Protect capability before chasing efficiency.** Never weaken verification, epistemic discipline,
+   or safety boundaries to cut latency. Default to the safest behavior (serial execution unless
+   deterministic safety fences pass; strong tier with automatic strong-tier escalation on retry;
+   full adversarial verification on final deliverables and any mutating checkpoint).
+4. **Implement cleanly on a branch with mirrored tests.**
+   - Update `config/contracts.json`, `config/contracts.mjs`, `install/manifest.txt`, and docs in the
+     same commit as any code or shared-value change.
+   - Add unit tests mirroring the changed source (`tests/...`) that reproduce the root cause and
+     guard against regressions.
+   - Run the full local test suite (`npm test`), confirming `tests/repo/hygiene.test.mjs`,
+     `tests/repo/structure.test.mjs`, `tests/repo/dependencies.test.mjs`, `tests/repo/docs.test.mjs`,
+     and `tests/content/content-hygiene.test.mjs` all pass with zero warnings or leaks.
+5. **Merge through PR and CI.** Open a pull request titled `vYYYY.MM.DD.N.N: <what changed>`, wait
+   for every CI check to pass, and **Squash and merge** into `main` so `main` stays releasable.
+6. **Deploy symmetrically before re-testing.**
+   - Deploy `main` to the dev/canary instance with `node dev/deploy.mjs main`.
+   - When the developer has explicitly designated another live test instance for the use case, move
+     it to the exact merged 40-character commit SHA via `install/upgrade.sh --ref <commit-sha>`
+     (never ad-hoc file copies) and confirm every service reports ready on that same commit.
+   - Re-run the live use case cleanly (never standing in for real users unless the developer
+     explicitly overrides that boundary for a controlled test), inspect the new telemetry and
+     verdicts, and repeat until the failure class is eliminated generally. Clean up test artifacts
+     afterward and keep any scratch notes under `.local/` (never committed).
+
 ---
 
 ## 9. Product rules every change keeps
