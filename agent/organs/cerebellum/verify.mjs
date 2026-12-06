@@ -96,6 +96,8 @@ const diag = (v, promptText) => `chars=${String(v?.output || '').length} finishR
  * @param {Array}  [p.priorRows] - rows from earlier checkpoints: evidence already established
  * @param {string} [p.stakes='routine'] - the mission's stakes
  * @param {boolean} [p.loadBearing] - the work is load-bearing (the cortex's brief says so)
+ * @param {boolean} [p.isFinalCheckpoint=true] - true when this is the plan's final checkpoint
+ * @param {boolean} [p.readOnlyCheckpoint=false] - true when all tasks in this checkpoint are strictly read-only
  * @param {Function} [p.readToolResult] - async (ref) => full stored tool result | null; lets the
  *   complete-evidence re-check put stored results back in place of their digests
  * @param {object} [p.settings] - see VERIFY_DEFAULTS
@@ -111,6 +113,7 @@ export async function verifyMilestone(p) {
   const {
     callAgent, missionId, cpNum, instruction = '', acceptCriteria = '',
     rows = [], fullOutputs = [], priorRows = [], stakes = 'routine', loadBearing = false,
+    isFinalCheckpoint = true, readOnlyCheckpoint = false,
     readToolResult = null, log = () => {},
   } = p;
   const s = merge(VERIFY_DEFAULTS, p.settings);
@@ -337,40 +340,49 @@ export async function verifyMilestone(p) {
   // ---- Adversarial pass: only over a PASS, and only when the stakes call for it ----
   // An attack exists to stop a false pass, so a FAIL never needs one. It is its own call, so the
   // whole output budget goes to attacking instead of competing with the verdict inside one reply.
+  // For intermediate strictly read-only evidence-gathering checkpoints in a multi-checkpoint plan,
+  // defer the separate adversarial turn to the final deliverable checkpoint and final synthesis so
+  // read-only probes do not pay double verifier latency while full Pass-1/complete-evidence checks
+  // still gate progression.
+  const deferAdversarial = !isFinalCheckpoint && readOnlyCheckpoint;
   if (verdict === 'PASS' && (stakesAtLeast(stakes, s.attackStakesMin) || loadBearing)) {
-    const evidence = (reverified || (firstIsComplete && !reducedUsed))
-      ? fullEvidence
-      : smartTruncate(compact || '(no output)', Math.max(1000, maxPrompt - BOILERPLATE - critText.length));
-    const attackPrompt = [
-      `You already judged this checkpoint a PASS. Now try to overturn it (stakes: ${stakes}${loadBearing ? ', load-bearing' : ''}).`,
-      'Run three attacks and record each one:',
-      '  1. The strongest objection a domain expert would raise.',
-      '  2. A flip test — what would have to be true for this to be wrong?',
-      '  3. A boundary probe — the edge case most likely to be unhandled.',
-      '',
-      'If any attack lands, call report_fail with that attack as the recommendation. If',
-      'all three fail to land, call report_pass. Register the verdict as soon as you reach it.',
-      'Do NOT pass merely because the earlier verdict passed — re-derive from the evidence.',
-      '',
-      '## Acceptance Criteria (the milestone)',
-      critText,
-      '',
-      '## Evidence',
-      evidence,
-    ].join('\n');
-    const attack = await ask('attack', attackPrompt);
-    const attackVerdict = readVerdict(attack.output);
-    if (attackVerdict === 'FAIL' && !isMissingEvidenceFail(extractFailSummary(attack.output))) {
-      log('WARN', `[checkpoint-verify] ${tag}: the adversarial pass overturned the PASS; an attack landed`);
-      answer = attack;
-      verdict = 'FAIL';
-    } else if (attackVerdict === 'PASS') {
-      log('INFO', `[checkpoint-verify] ${tag}: the adversarial pass upheld the PASS`);
+    if (deferAdversarial) {
+      log('INFO', `[checkpoint-verify] ${tag}: intermediate read-only checkpoint — deferring adversarial pass to final deliverable`);
     } else {
-      // No verdict, or a FAIL that only says the evidence was out of view: the attack did not land,
-      // and it did not complete either. The pass stands, but not as a clean pass.
-      log('WARN', `[checkpoint-verify] ${tag}: the adversarial pass was inconclusive (${diag(attack, attackPrompt)}); the PASS stands with a caveat`);
-      caveats.push(CAVEATS.attackInconclusive);
+      const evidence = (reverified || (firstIsComplete && !reducedUsed))
+        ? fullEvidence
+        : smartTruncate(compact || '(no output)', Math.max(1000, maxPrompt - BOILERPLATE - critText.length));
+      const attackPrompt = [
+        `You already judged this checkpoint a PASS. Now try to overturn it (stakes: ${stakes}${loadBearing ? ', load-bearing' : ''}).`,
+        'Run three attacks and record each one:',
+        '  1. The strongest objection a domain expert would raise.',
+        '  2. A flip test — what would have to be true for this to be wrong?',
+        '  3. A boundary probe — the edge case most likely to be unhandled.',
+        '',
+        'If any attack lands, call report_fail with that attack as the recommendation. If',
+        'all three fail to land, call report_pass. Register the verdict as soon as you reach it.',
+        'Do NOT pass merely because the earlier verdict passed — re-derive from the evidence.',
+        '',
+        '## Acceptance Criteria (the milestone)',
+        critText,
+        '',
+        '## Evidence',
+        evidence,
+      ].join('\n');
+      const attack = await ask('attack', attackPrompt);
+      const attackVerdict = readVerdict(attack.output);
+      if (attackVerdict === 'FAIL' && !isMissingEvidenceFail(extractFailSummary(attack.output))) {
+        log('WARN', `[checkpoint-verify] ${tag}: the adversarial pass overturned the PASS; an attack landed`);
+        answer = attack;
+        verdict = 'FAIL';
+      } else if (attackVerdict === 'PASS') {
+        log('INFO', `[checkpoint-verify] ${tag}: the adversarial pass upheld the PASS`);
+      } else {
+        // No verdict, or a FAIL that only says the evidence was out of view: the attack did not land,
+        // and it did not complete either. The pass stands, but not as a clean pass.
+        log('WARN', `[checkpoint-verify] ${tag}: the adversarial pass was inconclusive (${diag(attack, attackPrompt)}); the PASS stands with a caveat`);
+        caveats.push(CAVEATS.attackInconclusive);
+      }
     }
   }
 

@@ -260,6 +260,24 @@ describe('POST /v1/chat/completions', () => {
     assert.equal('top_p' in anthropic.requests[0].params, false);
   });
 
+  it('routes a task with tier=fast onto the fast model and falls back to the organ strong model on failure', async () => {
+    const google = fakeGoogle([geminiText('quick list')]);
+    let body;
+    await withGateway(parts({ google }), async (url) => {
+      body = await (await chat(url, { model: 'brain/motor', tier: 'fast', messages: [{ role: 'user', content: 'list files' }] })).json();
+    });
+    assert.equal(body.model, MODELS.fast);
+    assert.equal(google.requests[0].model, MODELS.fast.split('/')[1]);
+
+    const fallbackGoogle = fakeGoogle([providerError('fast busy'), geminiText('strong fallback')]);
+    let fbBody;
+    await withGateway(parts({ google: fallbackGoogle }), async (url) => {
+      fbBody = await (await chat(url, { model: 'brain/motor', tier: 'fast', messages: [{ role: 'user', content: 'list files' }] })).json();
+    });
+    assert.equal(fbBody.model, MODELS.strong);
+    assert.equal(fbBody.choices[0].message.content, 'strong fallback');
+  });
+
   it('answers 400 to an unknown organ, a body that is not JSON, and a message role it does not take', async () => {
     const google = fakeGoogle();
     await withGateway(parts({ google }), async (url) => {

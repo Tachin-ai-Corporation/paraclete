@@ -85,6 +85,7 @@ export function executorSettings(c) {
     resourceLedgerRecallLimit: c.memory.resource_ledger.recall_limit,
     defaultBranch: c.git.default_branch,
     transitionGuard: c.brain.transition_guard,
+    maxParallelTasks: c.brain.max_parallel_tasks,
   };
 }
 

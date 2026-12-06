@@ -12,6 +12,7 @@ import { IN_PROGRESS_STATUSES, resolveAddress } from './delivery.mjs';
 
 const POLL_LIMIT = 50;
 const MAX_NOTE_CHARS = 300;
+const MILESTONE_COOLDOWN_MS = 60_000;
 const FALLBACK = Object.freeze({
   ack: 'Working on it, one moment.',
   update: "Still on it: this one's taking a bit longer.",
@@ -113,7 +114,15 @@ export function createStatusUpdates({
   callOptions = {}, log = () => {}, now = Date.now,
 }) {
   const steps = [...schedule].filter((ms) => Number.isFinite(ms) && ms > 0).sort((a, b) => a - b);
-  const tracked = new Map(); // mission id -> next schedule index
+  const tracked = new Map(); // mission id -> { index: next schedule index, done: completed checkpoints }
+
+  function completedCheckpoints(mission) {
+    const spine = Array.isArray(mission._cp_spine) ? mission._cp_spine : [];
+    return {
+      done: spine.filter((s) => s?.status === 'complete').length,
+      total: spine.length,
+    };
+  }
 
   async function compose(kind, mission) {
     const template = prompts[kind];
@@ -142,27 +151,46 @@ export function createStatusUpdates({
       if (!addr || !Number.isFinite(created)) continue;
       live.add(mission.id);
       const elapsed = now() - created;
+      const { done, total } = completedCheckpoints(mission);
 
       if (!tracked.has(mission.id)) {
-        tracked.set(mission.id, advance(0, elapsed, steps).index);
+        tracked.set(mission.id, { index: advance(0, elapsed, steps).index, done });
         continue;
       }
-      const { index, due } = advance(tracked.get(mission.id), elapsed, steps);
-      tracked.set(mission.id, index);
-      if (due < 0) continue;
+      const prev = tracked.get(mission.id);
+      const { index, due } = advance(prev.index, elapsed, steps);
+      const milestoneAdvanced = total > 1 && done > prev.done && done < total;
+      tracked.set(mission.id, { index, done });
 
-      const since = created + (due === 0 ? 0 : steps[due - 1]);
-      if (outbound.lastSpokenAt(addr) > since) continue;
-      const kind = due === 0 ? 'ack' : 'update';
-      try {
-        if (await outbound.send(addr, await compose(kind, mission), { key: `status:${mission.id}:${due}` })) {
-          sent += 1;
-          log('INFO', 'status note sent', { mission: mission.id, kind, step: due });
-        } else {
-          log('WARN', 'status note refused by the channel', { mission: mission.id, channel: addr.channel });
+      if (due >= 0) {
+        const since = created + (due === 0 ? 0 : steps[due - 1]);
+        if (outbound.lastSpokenAt(addr) > since) continue;
+        const kind = due === 0 ? 'ack' : 'update';
+        try {
+          if (await outbound.send(addr, await compose(kind, mission), { key: `status:${mission.id}:${due}` })) {
+            sent += 1;
+            log('INFO', 'status note sent', { mission: mission.id, kind, step: due });
+          } else {
+            log('WARN', 'status note refused by the channel', { mission: mission.id, channel: addr.channel });
+          }
+        } catch (err) {
+          log('WARN', 'status note could not be sent', { mission: mission.id, error: err.message });
         }
-      } catch (err) {
-        log('WARN', 'status note could not be sent', { mission: mission.id, error: err.message });
+        continue;
+      }
+
+      if (milestoneAdvanced) {
+        if (now() - outbound.lastSpokenAt(addr) < MILESTONE_COOLDOWN_MS) continue;
+        try {
+          if (await outbound.send(addr, await compose('update', mission), { key: `status:${mission.id}:cp${done}` })) {
+            sent += 1;
+            log('INFO', 'status note sent', { mission: mission.id, kind: 'update', milestone: done, total });
+          } else {
+            log('WARN', 'status note refused by the channel', { mission: mission.id, channel: addr.channel });
+          }
+        } catch (err) {
+          log('WARN', 'status note could not be sent', { mission: mission.id, error: err.message });
+        }
       }
     }
     for (const id of tracked.keys()) if (!live.has(id)) tracked.delete(id);

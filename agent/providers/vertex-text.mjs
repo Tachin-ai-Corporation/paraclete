@@ -19,6 +19,7 @@ const DECIDE_ACTIONS = [
   'wait', 'trigger_responsibility',
 ];
 const STEP_TYPES = ['standard', 'approval_gate', 'ask'];
+const TASK_TIERS = ['strong', 'fast'];
 const EPISTEMIC_BINS = ['verified', 'inferred', 'assumed'];
 
 // ---- Schemas the cortex's output is held to ----
@@ -31,6 +32,9 @@ const TASK_SCHEMA = {
     accept_criteria: { type: 'STRING' },
     step_type:       { type: 'STRING', enum: STEP_TYPES },
     brief_part:      { type: 'STRING' },
+    parallel_group:  { type: 'STRING' },
+    writes:          { type: 'ARRAY', items: { type: 'STRING' } },
+    tier:            { type: 'STRING', enum: TASK_TIERS },
   },
   required: ['agent', 'task'],
 };
