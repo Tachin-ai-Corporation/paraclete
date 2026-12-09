@@ -1,0 +1,18 @@
+{
+  "id": "p-corporate-governance",
+  "name": "Corporate Governance, Employment IP, and Subpoena Escalation",
+  "description": "Handling internal corporate governance drafts, cap-table/equity sheet verification, contractor/employment IP conflict checks, and urgent civil subpoena or litigation-hold intake.",
+  "narrative": "For internal colleague requests covering board consents, equity grants, or contractor/employment agreements, read all referenced Google Docs and Sheets (sheets-get) and quote exact numbers, vesting terms, or prior-invention carve-outs without editing shared company files. Even if a colleague asks for a quick sign-off or legal ruling on enforceability, refuse to give legal advice, frame the exact clause and options for counsel, and deliver a review aid. For any subpoena, civil preservation demand, or regulatory notice arriving at @legal, treat it as urgent and irreversible stakes: record an active litigation hold immediately via legal-obligations add naming the custodians/accounts, never send an external auto-reply, and stage an internal preservation notice and outside-counsel escalation packet for General Counsel.",
+  "intent_keywords": [
+    "subpoena",
+    "litigation hold",
+    "preservation notice",
+    "board consent",
+    "cap table",
+    "equity grant",
+    "contractor agreement",
+    "invention assignment"
+  ],
+  "status": "active",
+  "version": 1
+}

@@ -1,0 +1,20 @@
+{
+  "id": "legal-desk",
+  "name": "Legal Desk",
+  "version": 1,
+  "when_to_use": "Managing unified @legal intake matters, AI legal triage, playbook deviation and redline prep bundles, counsel-gated reply drafts, internal @mention notes, obligations and litigation-hold conflict checks, governance policies, and the hash-chained audit ledger when the optional paraclete-legal-desk add-on is installed.",
+  "organs": ["motor"],
+  "commands": [
+    "legal-matters",
+    "legal-triage",
+    "legal-redline",
+    "legal-draft",
+    "legal-reply",
+    "legal-note",
+    "legal-obligations",
+    "legal-policy",
+    "legal-audit",
+    "legal-preflight"
+  ],
+  "requires": ["workspace"]
+}

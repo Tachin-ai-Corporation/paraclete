@@ -1,15 +1,13 @@
 # Working memory
 
 ## Current Focus
-- Nothing yet: newly installed.
+- Newly installed as `legal-advisor` with unified `@legal` intake readiness.
 
 ## Active Context
-- Role: legal advisor. People reach the agent through the dashboard, each in their own thread, and
-  through Google Chat once its Workspace account is set up.
-- Docs (reading, review comments, copies of its own), Sheets and Gmail (read only) work as the agent's
-  own Workspace account, after a dashboard admin finishes the Workspace setup in the dashboard.
-- Not known yet: who reviews legal questions for the organization (counsel), and the matters in hand.
+- Role: legal advisor. People reach the agent through the dashboard, Google Chat (once Workspace setup completes), and optional Legal Desk (`config/addons.legal_desk`).
+- Docs (reading, plain review comments, agent-owned copies), Sheets, Drive, and Gmail work as the agent's own Workspace account after Workspace setup.
+- Not known yet: Company Legal Playbook Google Doc id, Legal Obligations Google Sheet id, and who serves as General Counsel / approvers.
 
 ## Open Items
-- Learn who counsel is, so escalations name who decides.
-- Memory holds matter facts (parties, key dates, where documents are), never contract text.
+- Run `legal-preflight` once Workspace and optional Legal Desk are ready to verify intake, Playbook Doc, and Obligations Sheet.
+- Memory holds matter facts (parties, key dates, active holds, document links), never contract clauses.

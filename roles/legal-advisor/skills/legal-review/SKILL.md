@@ -17,11 +17,21 @@ The commands belong to other skills, whose SKILL.md files give the exact syntax:
 
 | Skill | Commands | For |
 |---|---|---|
+| legal-review | `legal-check` | Deterministic quote, cross-reference, version-diff, and notice-date verification |
 | workspace-docs | `docs-get`, `docs-comment`, `docs-create`, `docs-replace` | Reading a Google Doc; review comments on it; a proposed copy of your own |
 | drive | `drive-find`, `drive-export`, `drive-put` | Copies of shared documents; your own converted copy |
 | files | `file-get`, `file-read`, `file-make`, `file-share` | Word and PDF files; the review memo |
 | workspace-sheets | `sheets-get`, `sheets-create`, `sheets-append` | The obligations tracker |
 | workspace-gmail | `gmail-search`, `gmail-get` | Documents sent to your address |
+
+## Deterministic verification commands (`legal-check`)
+
+Always run `legal-check` locally against exported text in the mission tree so quotes, cross-references, silent edits, and dates are proven by code rather than estimated by eye:
+
+- `legal-check structure --source <path> [--json]` — checks numbered sections, defined terms, dangling cross-references (for example a reference to a section that does not exist), and exhibits or schedules mentioned in the contract that are missing from the document.
+- `legal-check quotes --source <path> (--memo <path> | --quotes-json <path>) [--json]` — checks that every quoted clause appears verbatim in `--source`, confirms the review-aid / not-legal-advice disclaimer is present on a memo, and rejects unescalated legal-advice rulings.
+- `legal-check diff --old <path> --new <path> [--json]` — computes a word-level diff between two versions and flags high-signal changes to numbers, dates, notice windows, currency amounts, or governing law (catching silent edits).
+- `legal-check dates --anchor <YYYY-MM-DD> [--offset-days <int>] [--notice-days <int>] [--term-months <int>] [--as-of <YYYY-MM-DD>] [--json]` — computes exact UTC expiration and notice deadlines and prints the arithmetic formula.
 
 ## Documents and Drive
 
@@ -36,7 +46,7 @@ The commands belong to other skills, whose SKILL.md files give the exact syntax:
 
 1. **Get all of it as text.** A Google Doc: `drive-export <link> --format md --mission <mission id>`. A
    Word file or PDF: `file-get`, then `file-read`. Check that you have everything: the last section, the
-   signature block, and every schedule or exhibit it refers to. A review of part of a contract is wrong.
+   signature block, and every schedule or exhibit it refers to. Run `legal-check structure --source <path> --json` immediately; if a referenced schedule or exhibit is missing, halt and flag the incomplete package before reviewing. A review of part of a contract is wrong.
 2. **Map it:** the kind of document, the parties as it defines them, the effective date and term, the
    governing law it names, its defined terms (a defined term changes meaning everywhere it appears), its
    cross-references and its schedules.
@@ -45,9 +55,8 @@ The commands belong to other skills, whose SKILL.md files give the exact syntax:
    when it turns on a legal judgment, the question for counsel and the options.
 4. **Note what is missing:** clauses this kind of document usually has and this one does not (no cap on
    liability, no way to end it early, no terms for personal data it clearly involves).
-5. **Check consistency:** terms used but never defined, references to sections that don't exist,
-   amounts or dates that differ between sections, and which document wins when two conflict.
-6. **Write the review memo** (below).
+5. **Check consistency:** review the `legal-check structure` output for terms used but never defined, references to sections that don't exist, amounts or dates that differ between sections, and which document wins when two conflict.
+6. **Write and verify the review memo** (below). Run `legal-check quotes --source <path> --memo <memo-path> --json` and resolve every mismatch before delivering or posting to Legal Desk.
 
 | Lens | What to look at |
 |---|---|
@@ -137,18 +146,15 @@ proposed version from a converted copy as above.
 ## Procedure: compare two versions
 
 1. Get both as Markdown in the mission tree (`drive-export --format md`, or `file-read <file> > <name>.md`).
-2. `git diff --no-index --word-diff=plain old.md new.md` shows each change as `[-removed-]{+added+}`.
-3. Review each change through the lenses. A changed number, date or defined term gets close attention,
-   and so does a change nobody mentioned.
+2. Run `legal-check diff --old old.md --new new.md --json` (and optionally `git diff --no-index --word-diff=plain old.md new.md`), paying immediate attention to every `[HIGH-SIGNAL]` numeric, payment-term, notice-window, currency, or governing-law change—especially any change the counterparty did not mention in their cover note.
+3. Review each change through the lenses.
 4. Report each change: section, before, after, and what it changes in plain words; flags for counsel.
 
 ## Procedure: obligations and deadlines
 
 1. From the text only: the party, the obligation, the section, what triggers it, the due date or notice
    window, how often it recurs, and the quote.
-2. Compute dates from dates in the text with a date tool, and show how: a renewal on 2027-03-31 with 60
-   days' notice is `date -d '2027-03-31 -60 days' +%F`, which prints `2027-01-30`. When a date depends on
-   an event (delivery, acceptance), record the rule, not a date.
+2. Compute dates from dates in the text with `legal-check dates --anchor 2027-03-31 --notice-days 60 --json`, and show the printed formula (`2027-03-31 - 60 days = 2027-01-30`). When a date depends on an event (delivery, acceptance), record the rule, not a date.
 3. Keep them in a spreadsheet your account created (in your My Drive or a folder shared with you as
    Editor; not a shared drive, where you could not update it): `sheets-create` titled
    `<Matter> - Obligations`, with

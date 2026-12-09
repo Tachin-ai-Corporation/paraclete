@@ -1,0 +1,18 @@
+{
+  "id": "p-privacy-dsar-dpa",
+  "name": "Privacy, DPA, and DSAR Conflict Review",
+  "description": "Reviewing Data Processing Addenda (DPAs) against security and subprocessor playbook rules, and triaging GDPR/CCPA data subject requests with mandatory litigation-hold conflict checks before any deletion.",
+  "narrative": "For DPA and vendor privacy reviews, inspect data ownership, AI/model-training restrictions, breach notification timelines (such as 72-hour notice), subprocessor controls, international transfer mechanisms (SCCs), and deletion on termination; verify any scanned PDF addendum page-by-page using image rendering (file-convert to png and viewImage) and record exact quotes verified by legal-check quotes. For every GDPR or CCPA Right-to-Erasure or Access DSAR, compute the statutory response deadline with legal-check dates and IMMEDIATELY run legal-obligations conflicts against the requester's email, name, and account identifier before recommending any deletion. If an active litigation hold matches, escalate at critical/high priority with options citing the preservation conflict and draft a counsel-gated holding reply rather than authorizing erasure.",
+  "intent_keywords": [
+    "dpa",
+    "data processing",
+    "dsar",
+    "right to erasure",
+    "delete my data",
+    "gdpr",
+    "ccpa",
+    "privacy request"
+  ],
+  "status": "active",
+  "version": 1
+}
