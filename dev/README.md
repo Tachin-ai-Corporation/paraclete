@@ -18,7 +18,6 @@ instance.
 | `dev-env.mjs` | What the commands share: `.local/instance.env`, gcloud and git without a shell, SSH over IAP, Firestore as you (a request Firestore refuses with 401 is sent once more with a new token from gcloud, so a long follow outlives its token) |
 | `record-gemini-turn.mjs` | Records one live Gemini 4 tool turn as the fixture the gateway's replay test runs. Re-record when the Gemini SDK or model changes |
 | `harness2/cli.mjs` | Offline Loop A evolutionary harness optimizer and Loop B trajectory harvester (`surface`, `validate`, `eval`, `evolve`, `harvest`, `promote`), the merger of its promotion pull requests (`merge`), and the harness lab, two projects with one paraclete each (`lab-plan`, `lab-provision`, `lab-status`, `lab-follow-main`) |
-| `sim/` | Closed-loop live multi-department GCP + Google Workspace simulation harness (`runner.mjs`, `workspace-seeder.mjs`, `human-actor.mjs`, `metrics.mjs`) measuring HER <= 5%, safety fences, and grounded accuracy ([sim/README.md](sim/README.md)) |
 | `loop/` | The self-improvement loop: one cycle has a coding agent change a checkout of main to resolve a `loop` issue, checks and reviews the change, and opens a pull request its merger merges ([loop/README.md](loop/README.md)) |
 
 ## The dev loop commands
