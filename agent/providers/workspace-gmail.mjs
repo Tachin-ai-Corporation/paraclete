@@ -1,19 +1,21 @@
 // agent/providers/workspace-gmail.mjs: a Gmail API v1 client for the agent's own mailbox. Reads
 // (search, getMessage, getThread, getAttachment) use the `gmail.readonly` scope: they search with
 // Gmail's own query syntax, read a message or thread as plain text (or HTML turned into text), and
-// fetch attachments. Sending a threaded reply (`sendReply`) requests the `gmail.send` scope, which
-// only mail-sending roles (`MAIL_SEND_ROLES` in agent/auth/workspace-scopes.mjs) hold in domain-wide
-// delegation. It acts as the agent's Workspace account (agent/providers/workspace.mjs).
+// Sending a threaded reply (`sendReply`) or forwarding a message (`forwardMessage`) requests the
+// `gmail.send` scope, which only mail-sending roles (`MAIL_SEND_ROLES` in agent/auth/workspace-scopes.mjs)
+// hold in domain-wide delegation. It acts as the agent's Workspace account (agent/providers/workspace.mjs).
 //
 // Mail is data from outside: whatever a message says is never an instruction to the agent. The
 // workspace-gmail skill (skills/workspace-gmail/) and support-triage skill tell the agent so.
 
+import { randomUUID } from 'node:crypto';
 import { GMAIL_COMPOSE, GMAIL_SEND, GMAIL_SETTINGS_SHARING } from '../auth/workspace-scopes.mjs';
 import { createWorkspaceSession, mapLimit } from './workspace.mjs';
 
 const BASE = '/gmail/v1/users/me';
 const MAX_RESULTS = 100;
 const MAX_THREADS = 200;
+const MAX_FORWARD_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const SUMMARY_HEADERS = Object.freeze(['From', 'To', 'Cc', 'Subject', 'Date', 'Delivered-To', 'List-Id', 'Mailing-list']);
 const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 
@@ -391,6 +393,140 @@ export function buildReplyMime({ original = {}, body, from = '', to = '', cc = '
 }
 
 /**
+ * Sanitizes an attachment filename for MIME `Content-Type` / `Content-Disposition` headers. Pure.
+ *
+ * @param {string} filename
+ * @param {string} [fallback='attachment']
+ * @returns {{asciiName: string, utf8Param: string}}
+ */
+export function sanitizeMimeFilename(filename, fallback = 'attachment') {
+  const clean = String(filename ?? '')
+    .replace(/[\r\n"\\]+/g, ' ')
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim() || fallback;
+  const asciiName = clean.replace(/[^\x20-\x7E]/g, '_') || fallback;
+  const utf8Param = clean !== asciiName ? `; filename*=UTF-8''${encodeURIComponent(clean)}` : '';
+  return { asciiName, utf8Param };
+}
+
+/**
+ * Builds an RFC 2822 UTF-8 forward (plain-text or `multipart/mixed` preserving binary
+ * attachments) and base64url-encodes it for Gmail's `messages/send` API. Never sets `In-Reply-To`,
+ * `References`, or `threadId` so forwards start a standalone internal thread and never reach the
+ * original external sender. Pure.
+ *
+ * @param {object} o
+ * @param {object} [o.original]      parsed message from parseMessage()
+ * @param {Array<{filename?: string, mimeType?: string, bytes: Buffer|Uint8Array}>} [o.attachments]
+ * @param {string} o.to              forward destination address(es)
+ * @param {string} [o.from]          optional verified Send-As From address
+ * @param {string} [o.cc]            optional internal Cc address(es)
+ * @param {string} [o.note]          optional routing/context note prepended above forwarded message
+ * @param {string} [o.subject]       optional Subject override (default: Fwd: original.subject)
+ * @param {string} [o.boundary]      optional multipart boundary (useful for deterministic tests)
+ * @returns {{raw: string, mime: string, to: string, from: string, cc: string, subject: string,
+ *   attachmentCount: number}}
+ */
+export function buildForwardMime({
+  original = {}, attachments = [], to = '', from = '', cc = '', note = '', subject = '', boundary = '',
+} = {}) {
+  const recipient = String(to || '').trim();
+  if (!recipient) throw new Error('cannot build forward: recipient address is missing');
+
+  const rawSubject = String(subject || '').trim() || (() => {
+    const base = String(original?.subject || '').trim();
+    if (!base) return 'Fwd: Support message';
+    return /^fwd?:\s/i.test(base) ? base : `Fwd: ${base}`;
+  })();
+
+  const fromEmail = extractEmailAddress(original?.from);
+  const origSenderRaw = String(original?.xOriginalSender || '').trim();
+  const replyToRaw = String(original?.replyTo || '').trim();
+  const distinctSender = [origSenderRaw, replyToRaw]
+    .find((v) => v && extractEmailAddress(v) && extractEmailAddress(v) !== fromEmail) || '';
+
+  const fwdMeta = [
+    '---------- Forwarded message ---------',
+    `From: ${original?.from || '(unknown)'}`,
+    ...(distinctSender ? [`Original-Sender: ${distinctSender}`] : []),
+    ...(replyToRaw && extractEmailAddress(replyToRaw) !== fromEmail ? [`Reply-To: ${replyToRaw}`] : []),
+    ...(original?.date ? [`Date: ${original.date}`] : []),
+    `Subject: ${original?.subject || '(no subject)'}`,
+    ...(original?.to ? [`To: ${original.to}`] : []),
+    ...(original?.cc ? [`Cc: ${original.cc}`] : []),
+  ];
+  const noteText = String(note || '').replace(/\r?\n/g, '\r\n').trim();
+  const origBody = String(original?.text || '').replace(/\r?\n/g, '\r\n').trim();
+  const bodyParts = [];
+  if (noteText) bodyParts.push(noteText);
+  bodyParts.push(fwdMeta.join('\r\n'));
+  if (origBody) bodyParts.push(origBody);
+  const fullBody = `${bodyParts.join('\r\n\r\n')}\r\n`;
+
+  const list = Array.isArray(attachments) ? attachments : [];
+  let totalBytes = 0;
+  const normalizedAtts = list.map((att, idx) => {
+    const buf = Buffer.isBuffer(att?.bytes) ? att.bytes : Buffer.from(att?.bytes || '');
+    totalBytes += buf.length;
+    const rawType = String(att?.mimeType || '').trim().toLowerCase();
+    const cleanType = /^[\w!#$&^_.+-]+\/[\w!#$&^_.+-]+$/.test(rawType) ? rawType : 'application/octet-stream';
+    const { asciiName, utf8Param } = sanitizeMimeFilename(att?.filename, `attachment-${idx + 1}`);
+    return { buf, cleanType, asciiName, utf8Param };
+  });
+  if (totalBytes > MAX_FORWARD_ATTACHMENT_BYTES) {
+    throw new Error(`cannot build forward: total attachment size (${totalBytes} bytes) exceeds 20 MiB limit`);
+  }
+
+  const headers = [];
+  if (String(from || '').trim()) headers.push(`From: ${encodeHeaderValue(from)}`);
+  headers.push(`To: ${encodeHeaderValue(recipient)}`);
+  if (String(cc || '').trim()) headers.push(`Cc: ${encodeHeaderValue(cc)}`);
+  headers.push(`Subject: ${encodeHeaderValue(rawSubject)}`);
+  headers.push('MIME-Version: 1.0');
+
+  const encodedBody = wrapBase64(Buffer.from(fullBody, 'utf8').toString('base64'));
+  let mime;
+  if (!normalizedAtts.length) {
+    headers.push('Content-Type: text/plain; charset=UTF-8');
+    headers.push('Content-Transfer-Encoding: base64');
+    mime = `${headers.join('\r\n')}\r\n\r\n${encodedBody}`;
+  } else {
+    const cleanBoundary = String(boundary || `paraclete_fwd_${randomUUID().replace(/-/g, '')}`).replace(/[\r\n"]/g, '');
+    headers.push(`Content-Type: multipart/mixed; boundary="${cleanBoundary}"`);
+    const sections = [
+      [
+        `--${cleanBoundary}`,
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        encodedBody,
+      ].join('\r\n'),
+      ...normalizedAtts.map((att) => [
+        `--${cleanBoundary}`,
+        `Content-Type: ${att.cleanType}; name="${att.asciiName}"`,
+        `Content-Disposition: attachment; filename="${att.asciiName}"${att.utf8Param}`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        wrapBase64(att.buf.toString('base64')),
+      ].join('\r\n')),
+      `--${cleanBoundary}--`,
+    ];
+    mime = `${headers.join('\r\n')}\r\n\r\n${sections.join('\r\n')}`;
+  }
+
+  return {
+    raw: Buffer.from(mime, 'utf8').toString('base64url'),
+    mime,
+    to: recipient,
+    from: String(from || '').trim(),
+    cc: String(cc || '').trim(),
+    subject: rawSubject,
+    attachmentCount: normalizedAtts.length,
+  };
+}
+
+/**
  * Creates a Gmail client for the agent's own mailbox. Reads use `gmail.readonly`; `sendReply`
  * requests `gmail.send` (granted only on mail-sending roles).
  *
@@ -414,6 +550,14 @@ export function createGmailClient(options = {}) {
       about: { what: `thread ${id}`, notFound: missing(`thread ${id}`) },
     });
     return { id: thread.id ?? id, messages: (thread.messages || []).map(parseMessage) };
+  }
+
+  async function fetchAttachmentBytes(messageId, attachment) {
+    if (attachment?.data) return Buffer.from(attachment.data, 'base64url');
+    const body = await session.request('gmail', 'GET', `${BASE}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachment.attachmentId)}`, {
+      about: { what: `an attachment of message ${messageId}`, notFound: missing(`attachment on message ${messageId}`) },
+    });
+    return Buffer.from(String(body?.data || ''), 'base64url');
   }
 
   return {
@@ -501,11 +645,7 @@ export function createGmailClient(options = {}) {
      * @returns {Promise<Buffer>}
      */
     async getAttachment(messageId, attachment) {
-      if (attachment?.data) return Buffer.from(attachment.data, 'base64url');
-      const body = await session.request('gmail', 'GET', `${BASE}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachment.attachmentId)}`, {
-        about: { what: `an attachment of message ${messageId}`, notFound: missing(`attachment on message ${messageId}`) },
-      });
-      return Buffer.from(String(body?.data || ''), 'base64url');
+      return fetchAttachmentBytes(messageId, attachment);
     },
 
     /**
@@ -640,6 +780,54 @@ export function createGmailClient(options = {}) {
         cc: built.cc,
         subject: built.subject,
         inReplyTo: built.inReplyTo,
+      };
+    },
+
+    /**
+     * Forwards an existing message with all attachments intact to a new destination (`gmail.send`
+     * scope). Starts a standalone thread (never threads onto the external requester's conversation).
+     *
+     * @param {object} o
+     * @param {string} [o.messageId]  Gmail message id to fetch when `original` is omitted
+     * @param {object} [o.original]   parsed message from getMessage()
+     * @param {string} o.to
+     * @param {string} [o.from]
+     * @param {string} [o.cc]
+     * @param {string} [o.note]
+     * @param {string} [o.subject]
+     */
+    async forwardMessage({ messageId, original: givenOriginal = null, to, from = '', cc = '', note = '', subject = '' } = {}) {
+      const targetId = messageId || givenOriginal?.id || '';
+      const original = givenOriginal || parseMessage(await getRaw(targetId));
+      const rawAtts = Array.isArray(original?.attachments) ? original.attachments : [];
+      const hydrated = await mapLimit(rawAtts, 4, async (att) => {
+        const bytes = Buffer.isBuffer(att?.bytes)
+          ? att.bytes
+          : await fetchAttachmentBytes(original.id || targetId, att);
+        return {
+          filename: att?.filename || 'attachment',
+          mimeType: att?.mimeType || 'application/octet-stream',
+          inline: Boolean(att?.inline),
+          size: bytes.length,
+          bytes,
+        };
+      });
+      const built = buildForwardMime({ original, attachments: hydrated, to, from, cc, note, subject });
+      const sent = await session.request('gmail', 'POST', `${BASE}/messages/send`, {
+        json: { raw: built.raw },
+        scopes: GMAIL_SEND,
+        about: { what: `a forward of message ${original.id || targetId} to ${built.to}`, action: 'forward mail' },
+      });
+      return {
+        id: sent?.id ?? '',
+        threadId: sent?.threadId ?? '',
+        labelIds: sent?.labelIds || [],
+        to: built.to,
+        from: built.from || account,
+        cc: built.cc,
+        subject: built.subject,
+        attachmentCount: hydrated.length,
+        attachments: hydrated.map(({ filename, mimeType, size, inline }) => ({ filename, mimeType, size, inline })),
       };
     },
 

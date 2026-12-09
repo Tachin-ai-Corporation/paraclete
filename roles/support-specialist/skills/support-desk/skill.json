@@ -1,8 +1,8 @@
 {
   "id": "support-desk",
   "name": "Support Desk",
-  "version": 1,
-  "when_to_use": "Managing tickets, AI triage, live reply drafts, internal @mention notes, outbound replies, security policies, and the hash-chained audit/interaction ledger when the optional paraclete-support-desk add-on is installed.",
+  "version": 2,
+  "when_to_use": "Managing tickets, AI triage, live reply drafts, allowlisted internal forwarding and close-out, internal @mention notes, outbound replies, security policies, and the hash-chained audit/interaction ledger when the optional paraclete-support-desk add-on is installed.",
   "organs": [
     "motor"
   ],
@@ -11,6 +11,7 @@
     "desk-triage",
     "desk-draft",
     "desk-reply",
+    "desk-forward",
     "desk-note",
     "desk-policy",
     "desk-audit"

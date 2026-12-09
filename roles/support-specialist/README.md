@@ -16,7 +16,8 @@ Focused specialist for shared support inbox triage on a 15-minute cadence: reads
 | `processes/p-support-triage.json` | Active playbook describing the scheduled inbox pass and Chat thread review flow |
 | `responsibilities.json` | `r-support-triage` (`*/15 * * * *`, `min_spacing_minutes: 15`, `singleton: true`, shipped `enabled: false` until configured) |
 | `memory.md` | Starter working memory listing read-only audit guidance and the five configuration slots |
-| `skills/support-triage/` | `support-inbox`, `support-ledger`, `support-propose`, `gmail-reply`, and `support-preflight` commands plus `SKILL.md` |
+| `skills/support-triage/` | `support-inbox`, `support-ledger`, `support-propose`, `gmail-reply`, `gmail-forward`, and `support-preflight` commands plus `SKILL.md` |
+| `skills/support-desk/` | `desk-tickets`, `desk-triage`, `desk-draft`, `desk-reply`, `desk-forward`, `desk-note`, `desk-policy`, and `desk-audit` commands plus `SKILL.md` |
 
 ## Gmail scopes, shared support address, and shared mailbox Drafts
 
