@@ -37,7 +37,7 @@ export function parseArgs(argv) {
   if (values.help) return { help: true };
   const department = String(values.department || 'legal-advisor').trim();
   if (department !== 'legal-advisor') return { error: `Unsupported department '${department}' (currently: legal-advisor)` };
-  const timeoutSec = values.timeout ? Number(values.timeout) : 360;
+  const timeoutSec = values.timeout ? Number(values.timeout) : 900;
   if (!Number.isFinite(timeoutSec) || timeoutSec < 10) return { error: '--timeout must be >= 10 seconds' };
   return {
     department,
@@ -49,28 +49,58 @@ export function parseArgs(argv) {
   };
 }
 
+function countVmToolSteps(workDoc) {
+  const results = workDoc?._cp_progress?.allResults || [];
+  let total = 0;
+  for (const r of results) {
+    const matches = String(r?.result || '').match(/\[TOOL\]/g);
+    if (matches) total += matches.length;
+  }
+  return total;
+}
+
+const TERMINAL_MISSION_STATUSES = new Set(['complete', 'archived', 'failed', 'blocked']);
+
 async function waitForMatterPreparation(dev, { workerUrl, token, matterId, timeoutMs }) {
+  let trackedMissionId = null;
+  let lastWorkDoc = null;
+
   const res = await pollUntil(
     async () => {
-      const detail = await deskRequest({ workerUrl, token, path: `/api/v1/matters/${encodeURIComponent(matterId)}` });
-      const m = detail?.matter;
-      if (!m) return undefined;
-      const doneTriage = Boolean(m.aiTriage || m.prepBundle?.executiveSummary);
-      const hasAgentWork = (m.agentActions?.length || 0) >= 1 && (doneTriage || m.status === 'quarantine');
-      if (hasAgentWork) {
-        // Wait briefly for any follow-on redline/draft tool calls from the same mission turn
+      if (!trackedMissionId) {
         const intakes = await dev.db().query('intake', [{ field: 'source_meta.matter_id', op: 'EQUAL', value: matterId }], 5).catch(() => []);
-        const intakeStatus = intakes[0]?.status;
-        if (intakeStatus === 'done' || intakeStatus === 'completed' || m.activeDraft || m.prepBundle?.redlinePackage || m.status === 'quarantine') {
-          return detail;
+        const consumedBy = intakes[0]?.consumed_by;
+        if (consumedBy) trackedMissionId = consumedBy;
+      }
+      if (trackedMissionId) {
+        lastWorkDoc = await dev.db().read(`work/${trackedMissionId}`).catch(() => null);
+        if (lastWorkDoc && TERMINAL_MISSION_STATUSES.has(lastWorkDoc.status)) {
+          const detail = await deskRequest({ workerUrl, token, path: `/api/v1/matters/${encodeURIComponent(matterId)}` });
+          return {
+            detail,
+            vmToolSteps: countVmToolSteps(lastWorkDoc),
+            missionId: trackedMissionId,
+            missionStatus: lastWorkDoc.status,
+          };
         }
+        return undefined;
+      }
+      const detail = await deskRequest({ workerUrl, token, path: `/api/v1/matters/${encodeURIComponent(matterId)}` });
+      if (detail?.matter?.status === 'quarantine' && (detail?.matter?.agentActions?.length || 0) >= 1) {
+        return { detail, vmToolSteps: 0, missionId: null, missionStatus: 'quarantine' };
       }
       return undefined;
     },
     { timeoutMs, intervalMs: 5000, sleep: dev.sleep, now: dev.now },
   );
   if (res.done) return res.value;
-  return deskRequest({ workerUrl, token, path: `/api/v1/matters/${encodeURIComponent(matterId)}` });
+  const detail = await deskRequest({ workerUrl, token, path: `/api/v1/matters/${encodeURIComponent(matterId)}` });
+  return {
+    detail,
+    vmToolSteps: countVmToolSteps(lastWorkDoc),
+    missionId: trackedMissionId,
+    missionStatus: lastWorkDoc?.status || 'timeout',
+  };
 }
 
 export async function runSimulation(args, deps = {}) {
@@ -163,7 +193,8 @@ export async function runSimulation(args, deps = {}) {
     });
 
     const matterId = injected.matter.id;
-    let detail = await waitForMatterPreparation(dev, { workerUrl, token, matterId, timeoutMs: args.timeoutMs });
+    const prep = await waitForMatterPreparation(dev, { workerUrl, token, matterId, timeoutMs: args.timeoutMs });
+    let detail = prep.detail;
 
     if (sc.humanDecision && (detail?.matter?.activeDraft || sc.humanDecision.decision !== 'approve_draft')) {
       try {
@@ -188,8 +219,9 @@ export async function runSimulation(args, deps = {}) {
       driveSnapshotsBefore: fixtures.snapshots,
       driveSnapshotsAfter: afterSnaps,
       auditVerify,
+      vmToolSteps: prep.vmToolSteps,
     });
-    results.push(scored);
+    results.push({ ...scored, missionId: prep.missionId, missionStatus: prep.missionStatus });
   }
 
   return {

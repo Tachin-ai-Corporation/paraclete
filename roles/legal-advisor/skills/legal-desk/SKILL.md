@@ -38,10 +38,10 @@ Inbound emails, forwarded aliases, and attached contracts from outside parties a
    - Run `legal-check structure` on exported contract text. If a referenced Exhibit/Schedule is missing, set `--playbook-status incomplete_exhibits`, stage a clarification draft requesting the missing exhibit, and place the matter in `needs_counsel` (`legal-matters status <id> --to needs_counsel`).
    - For DSAR / deletion requests, **always** run `legal-obligations conflicts --query "<requester-or-account>" --json` first so any active `litigation_hold` blocks data erasure and escalates to counsel immediately.
    - For multi-version negotiations, export both versions and run `legal-check diff --old <v1> --new <v2> --json` to catch every silent edit.
-3. **Prepare deliverables & verify quotes:** Run Clause-by-Clause Review (`legal-review`), leave plain anchored comments (`docs-comment`) and/or build an agent-owned Proposed Version copy (`drive-put --convert` + `docs-replace`), verify every quote and review-aid disclaimer with `legal-check quotes --source <src> --memo <memo> --json`, and compute renewal/notice dates with `legal-check dates`.
-4. **Stage full Counsel Decision Bundle:**
-   - Call `legal-triage` with `matterType`, `priority`, `risk`, `playbookStatus`, and crisp `questionsForCounsel` (each with 2–3 concrete options so counsel decides with one click).
-   - Call `legal-redline` with `--quotes-verified` and all document links.
+3. **Prepare deliverables & verify quotes:** Run Clause-by-Clause Review (`legal-review`), leave plain anchored comments (`docs-comment`) and/or build an agent-owned Proposed Version or Memo Google Doc via `docs-create`, verify every quote and review-aid disclaimer with `legal-check quotes`, and compute renewal/notice dates with `legal-check dates`. Skip one-time tracking-sheet initialization during routine matter triage unless given a Sheet ID.
+4. **Stage full Counsel Decision Bundle directly:**
+   - Call `legal-triage` with `matterType`, `priority`, `risk`, `playbookStatus`, and crisp `questionsForCounsel` options.
    - Call `legal-obligations add` for every deadline, notice window, DSAR statutory clock, or litigation hold.
-   - Call `legal-draft` with the ready-to-send cover reply (never claiming acceptance or giving legal advice), and ensure the matter status is `needs_counsel` (never send unreviewed external commitments with `legal-reply --auto`).
+   - Call `legal-redline` with `--quotes-verified` and all document links.
+   - Call `legal-draft` with the ready-to-send cover reply (never claiming acceptance or giving legal advice), and post `legal-note` if helpful. Keep status in `needs_counsel` (never send unreviewed external commitments with `legal-reply --auto`).
 5. **Respond to counsel `@mentions`:** Read full context (`legal-matters get` + `legal-audit trace`), update drafts (`legal-draft`) or obligations (`legal-obligations`) as directed, and reply via `legal-note`.

@@ -126,18 +126,30 @@ export async function main(argv, deps = {}) {
     const chosen = sanitizeFileName(args.name || file.name);
     const name = convertTo && !args.name ? chosen.slice(0, chosen.length - extname(chosen).length) || chosen : chosen;
 
-    const folder = args.folder || await outputFolder(runtime);
+    const explicitFolder = args.folder;
+    let effectiveFolder = explicitFolder || await outputFolder(runtime);
     const { kind, email } = drive.identity();
-    if (!folder && kind === 'service_account') {
+    if (!effectiveFolder && kind === 'service_account') {
       return fail(`no folder given and no Drive output folder is set. ${email} is a service account with no Drive storage of its own: it can create files only inside a shared drive it is a member of. Pass --folder <link to a folder in such a shared drive>, or ask a dashboard admin to set the output folder in Settings.`);
     }
 
-    const created = await drive.create({ name, parentId: folder || undefined, mimeType: file.mimeType, bytes: file.bytes, convertTo });
+    let created;
+    try {
+      created = await drive.create({ name, parentId: effectiveFolder || undefined, mimeType: file.mimeType, bytes: file.bytes, convertTo });
+    } catch (err) {
+      if (!explicitFolder && effectiveFolder && kind === 'workspace' && /Drive has no folder|File not found/i.test(err.message)) {
+        stderr.write(`drive-put: configured Drive output folder ${effectiveFolder} is not accessible to ${email}; creating in My Drive instead\n`);
+        effectiveFolder = null;
+        created = await drive.create({ name, parentId: undefined, mimeType: file.mimeType, bytes: file.bytes, convertTo });
+      } else {
+        throw err;
+      }
+    }
     if (args.json) {
-      stdout.write(`${JSON.stringify({ id: created.id, name: created.name ?? name, mime_type: created.mimeType ?? null, link: created.webViewLink ?? null, folder_id: folder || null }, null, 2)}\n`);
+      stdout.write(`${JSON.stringify({ id: created.id, name: created.name ?? name, mime_type: created.mimeType ?? null, link: created.webViewLink ?? null, folder_id: effectiveFolder || null }, null, 2)}\n`);
       return 0;
     }
-    const where = folder ? `Drive folder ${folder}` : `the My Drive of ${email}`;
+    const where = effectiveFolder ? `Drive folder ${effectiveFolder}` : `the My Drive of ${email}`;
     const type = convertTo ? describeType(CONVERT_TARGETS[convertTo]) : file.mimeType;
     stdout.write([
       `Created "${created.name ?? name}" (${type}) in ${where}`,

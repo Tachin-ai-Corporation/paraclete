@@ -12,6 +12,7 @@ export async function getWorkerIdToken(dev, { projectId, workerUrl, serviceAccou
     'print-identity-token',
     `--impersonate-service-account=${sa}`,
     `--audiences=${workerUrl}`,
+    '--include-email',
   ]);
   if (res.code !== 0) {
     throw new Error(`Failed to mint OIDC token for ${workerUrl}: ${res.stderr || res.stdout}`);
