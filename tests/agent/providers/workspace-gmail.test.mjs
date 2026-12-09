@@ -6,8 +6,8 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createGmailClient, parseMessage, summarizeMessage, htmlToText, decodeEntities, extractEmailAddress,
-  encodeHeaderValue, buildReplyMime, sharedMailboxDraftUrl, sharedMailboxThreadUrl,
-  queryIncludesSpamTrash, isGroupDelivery, resolveReplyRecipient,
+  encodeHeaderValue, buildReplyMime, buildForwardMime, sanitizeMimeFilename, sharedMailboxDraftUrl,
+  sharedMailboxThreadUrl, queryIncludesSpamTrash, isGroupDelivery, resolveReplyRecipient,
 } from '../../../agent/providers/workspace-gmail.mjs';
 import { INSTANCE, json, googleError, fakeTokens, fakeGoogle } from './workspace-fakes.mjs';
 
@@ -307,5 +307,98 @@ describe('sending threaded replies', () => {
     assert.deepEqual(access.users, [{ email: 'staff@example.com', verificationStatus: 'accepted' }]);
     await g.grantMailboxAccess('two@example.com');
     await g.revokeMailboxAccess('two@example.com');
+  });
+
+  test('buildForwardMime builds plain and multipart/mixed attachment forwards without external thread leakage', async () => {
+    const parsed = parseMessage({
+      ...MESSAGE,
+      payload: {
+        ...MESSAGE.payload,
+        headers: [
+          { name: 'From', value: "'Vendor No-Reply' via support <support@example.com>" },
+          { name: 'To', value: 'support@example.com' },
+          { name: 'Reply-To', value: 'billing-noreply@example.org' },
+          { name: 'X-Original-Sender', value: 'billing-noreply@example.org' },
+          { name: 'Subject', value: 'Purchase Order PO-100' },
+          { name: 'Date', value: 'Tue, 8 Dec 2026 21:11:29 +0000' },
+          { name: 'Message-ID', value: '<po-100@example.org>' },
+          { name: 'References', value: '<ref-0@example.org>' },
+        ],
+      },
+    });
+
+    const plain = buildForwardMime({
+      original: parsed,
+      to: 'finance@example.com',
+      from: 'support@example.com',
+      note: 'Routing PO to Finance.',
+    });
+    assert.equal(plain.subject, 'Fwd: Purchase Order PO-100');
+    assert.equal(plain.attachmentCount, 0);
+    assert.doesNotMatch(plain.mime, /^In-Reply-To:/m);
+    assert.doesNotMatch(plain.mime, /^References:/m);
+    assert.match(plain.mime, /^From: support@example\.com\r\nTo: finance@example\.com\r\nSubject: Fwd: Purchase Order PO-100\r\n/m);
+
+    const pdfBytes = Buffer.from('%PDF-1.4\nSample invoice content\n%%EOF', 'utf8');
+    const logoBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const cleanName = sanitizeMimeFilename('Invoice "1218"\r\n.pdf');
+    assert.equal(cleanName.asciiName, 'Invoice 1218 .pdf');
+
+    const withAtts = buildForwardMime({
+      original: parsed,
+      attachments: [
+        { filename: 'Invoice1218.pdf', mimeType: 'application/pdf', bytes: pdfBytes },
+        { filename: 'Logo.jpg', mimeType: 'image/jpeg', bytes: logoBytes },
+      ],
+      to: 'finance@example.com',
+      from: 'support@example.com',
+      note: 'Routing PO + PDF attachments.',
+      boundary: 'test_boundary_123',
+    });
+    assert.equal(withAtts.attachmentCount, 2);
+    assert.match(withAtts.mime, /Content-Type: multipart\/mixed; boundary="test_boundary_123"/);
+    assert.match(withAtts.mime, /Content-Disposition: attachment; filename="Invoice1218\.pdf"/);
+    assert.match(withAtts.mime, /Content-Disposition: attachment; filename="Logo\.jpg"/);
+    assert.equal(withAtts.mime.includes(pdfBytes.toString('base64')), true);
+    assert.equal(withAtts.mime.includes(logoBytes.toString('base64')), true);
+
+    assert.throws(() => buildForwardMime({
+      original: parsed,
+      attachments: [{ filename: 'huge.bin', mimeType: 'application/octet-stream', bytes: Buffer.alloc(21 * 1024 * 1024) }],
+      to: 'finance@example.com',
+    }), /20 MiB/);
+  });
+
+  test('forwardMessage fetches message and external attachments and posts standalone raw message via gmail.send', async () => {
+    const pdfPayload = Buffer.from('%PDF-1.4\nPO-101\n%%EOF', 'utf8');
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/messages/m1', () => json(MESSAGE)],
+      ['GET', '/gmail/v1/users/me/messages/m1/attachments/att-1', () => json({ data: pdfPayload.toString('base64url'), size: pdfPayload.length })],
+      ['POST', '/gmail/v1/users/me/messages/send', () => json({ id: 'fwd-1', threadId: 'th-fwd-1', labelIds: ['SENT'] })],
+    ]);
+    const sent = await client(google).forwardMessage({
+      messageId: 'm1',
+      to: 'finance@example.com',
+      from: 'support@example.com',
+      note: 'Internal finance routing.',
+    });
+    assert.equal(sent.id, 'fwd-1');
+    assert.equal(sent.threadId, 'th-fwd-1');
+    assert.equal(sent.to, 'finance@example.com');
+    assert.equal(sent.from, 'support@example.com');
+    assert.equal(sent.subject, 'Fwd: Q3 plan');
+    assert.equal(sent.attachmentCount, 2);
+    assert.deepEqual(sent.attachments.map((a) => [a.filename, a.mimeType, a.size]), [
+      ['plan.pdf', 'application/pdf', pdfPayload.length],
+      ['logo.png', 'image/png', 9],
+    ]);
+
+    const postCall = google.calls.find((c) => c.method === 'POST');
+    assert.equal(postCall.headers.Authorization, 'Bearer tok-gmail.send');
+    const postBody = postCall.json();
+    assert.equal(postBody.threadId, undefined, 'forward never posts onto original external threadId');
+    const rawMime = Buffer.from(postBody.raw, 'base64url').toString('utf8');
+    assert.match(rawMime, /Content-Type: multipart\/mixed/);
+    assert.equal(rawMime.includes(pdfPayload.toString('base64')), true);
   });
 });

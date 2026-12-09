@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // roles/support-specialist/skills/support-triage/support-ledger.mjs: tracks which inbound Gmail
-// messages the support triage workflow has already inspected, proposed, replied to, or skipped so
-// scheduled inbox polls never double-propose or double-reply. Also exports ledger storage helpers
-// shared by support-propose.mjs and gmail-reply.mjs.
+// messages the support triage workflow has already inspected, proposed, replied to, forwarded, or
+// skipped so scheduled inbox polls never double-propose, double-reply, or double-forward. Also
+// exports ledger storage helpers shared by support-propose.mjs, gmail-reply.mjs, and
+// gmail-forward.mjs.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,7 +21,7 @@ export const USAGE = [
 ].join('\n');
 
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
-const VALID_STATUSES = new Set(['pending_review', 'auto_replied', 'sent', 'skipped']);
+const VALID_STATUSES = new Set(['pending_review', 'auto_replied', 'sent', 'forwarded', 'skipped']);
 const MAX_ENTRIES = 5000;
 const DEFAULT_LIMIT = 50;
 
@@ -163,8 +164,8 @@ export function computeStats(entries, { days = null, nowMs = Date.now() } = {}) 
         const ts = Date.parse(e?.updatedAt || e?.sentAt || '');
         return Number.isFinite(ts) && ts >= cutoff;
       });
-  const byStatus = { pending_review: 0, auto_replied: 0, sent: 0, skipped: 0 };
-  const byResolution = { auto_replied: 0, approved_as_is: 0, edited_before_send: 0, manual_reply: 0, skipped: 0 };
+  const byStatus = { pending_review: 0, auto_replied: 0, sent: 0, forwarded: 0, skipped: 0 };
+  const byResolution = { auto_replied: 0, approved_as_is: 0, edited_before_send: 0, manual_reply: 0, forwarded: 0, skipped: 0 };
   const latencies = [];
   const edited = [];
   let dryRunPreviews = 0;
@@ -179,6 +180,8 @@ export function computeStats(entries, { days = null, nowMs = Date.now() } = {}) 
     if (e.soc2) soc2Total += 1;
     if (e.status === 'skipped') {
       byResolution.skipped += 1;
+    } else if (e.status === 'forwarded') {
+      byResolution.forwarded += 1;
     } else if (e.status === 'auto_replied') {
       byResolution.auto_replied += 1;
     } else if (e.status === 'sent') {
@@ -207,7 +210,7 @@ export function computeStats(entries, { days = null, nowMs = Date.now() } = {}) 
     medianReviewLatencySeconds = latencies.length % 2 === 1 ? latencies[mid] : Math.round((latencies[mid - 1] + latencies[mid]) / 2);
   }
   edited.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  const total = byStatus.pending_review + byStatus.auto_replied + byStatus.sent + byStatus.skipped;
+  const total = byStatus.pending_review + byStatus.auto_replied + byStatus.sent + byStatus.forwarded + byStatus.skipped;
 
   return {
     windowDays: days,
@@ -275,7 +278,7 @@ export async function main(argv, deps = {}) {
       stdout.write([
         `Support ledger stats${args.days ? ` (last ${args.days}d)` : ''}:`,
         `- Total tracked: ${stats.total} (SOC 2: ${stats.soc2Total}${stats.dryRunPreviews ? `, dry-run previews: ${stats.dryRunPreviews}` : ''})`,
-        `- Statuses: auto_replied=${stats.byStatus.auto_replied}, pending_review=${stats.byStatus.pending_review}, sent=${stats.byStatus.sent}, skipped=${stats.byStatus.skipped}`,
+        `- Statuses: auto_replied=${stats.byStatus.auto_replied}, pending_review=${stats.byStatus.pending_review}, sent=${stats.byStatus.sent}, forwarded=${stats.byStatus.forwarded}, skipped=${stats.byStatus.skipped}`,
         `- Review outcomes: approved_as_is=${stats.byResolution.approved_as_is}, edited_before_send=${stats.byResolution.edited_before_send}, auto_reply_rate=${fmtPct(stats.autoReplyRate)}, unmodified_approval_rate=${fmtPct(stats.unmodifiedApprovalRate)}`,
         `- Median review latency: ${stats.medianReviewLatencySeconds === null ? 'n/a' : `${stats.medianReviewLatencySeconds}s`}`,
       ].join('\n') + '\n');
@@ -297,6 +300,7 @@ export async function main(argv, deps = {}) {
         ...(entry.subject ? [`Subject: ${entry.subject}`] : []),
         ...(entry.space ? [`Chat space: ${entry.space}${entry.chatThread ? ` | thread ${entry.chatThread}` : ''}`] : []),
         ...(entry.gmailDraftId ? [`Gmail draft: ${entry.gmailDraftId}${entry.gmailDraftUrl ? ` | ${entry.gmailDraftUrl}` : ''}`] : []),
+        ...(entry.forwardedTo ? [`Forwarded to: ${entry.forwardedTo}${entry.forwardedAttachmentCount !== undefined ? ` (${entry.forwardedAttachmentCount} attachment(s))` : ''}`] : []),
         ...(entry.sentMessageId ? [`Sent Gmail id: ${entry.sentMessageId}${entry.sentAt ? ` at ${entry.sentAt}` : ''}`] : []),
         ...(entry.skipReason ? [`Skip reason: ${entry.skipReason}`] : []),
         `Updated: ${entry.updatedAt || 'unknown'}`,
