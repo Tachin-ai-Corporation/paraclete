@@ -234,7 +234,7 @@ export function createMemory({
           const kbProject = resolveKnowledgeProjectId(settingsDoc, null);
           if (kbProject) kbDb = db.forProject(kbProject);
         }
-        const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now });
+        const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now: () => now });
         const kbBlock = renderKnowledgeRecallBlock(hits, { maxChars: 1800 });
         if (kbBlock) {
           kbHits = hits.length;

@@ -212,6 +212,12 @@ export function sanitizePrecedentText(text, { redactTerms = [] } = {}) {
   return out.trim();
 }
 
+function resolveNowMs(now = Date.now) {
+  if (typeof now === 'function') return now();
+  if (typeof now === 'number' && Number.isFinite(now)) return now;
+  return Date.now();
+}
+
 export function evaluateSourceFreshness(source, nowMs = Date.now()) {
   const freshnessDays = Number(source?.freshnessDays) > 0 ? Number(source.freshnessDays) : DEFAULT_FRESHNESS_DAYS;
   const stamp = source?.driveModifiedTime || source?.verifiedAt || source?.syncedAt || source?.updatedAt || source?.createdAt || '';
@@ -238,7 +244,8 @@ export function sourceIdFromDriveId(driveId) {
 export async function upsertCompanySource(db, input = {}, { now = Date.now } = {}) {
   const title = String(input.title || '').trim();
   if (!title) throw new Error('upsertCompanySource: title is required');
-  const nowIso = new Date(now()).toISOString();
+  const nowMs = resolveNowMs(now);
+  const nowIso = new Date(nowMs).toISOString();
   const id = String(
     input.id
     || (input.driveId ? sourceIdFromDriveId(input.driveId) : `src_${sha256(`${title}|${input.kind || 'manual_doc'}`).slice(0, 12)}`),
@@ -279,18 +286,18 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
     updatedAt: nowIso,
   };
   await db.write(`${COLLECTIONS.companySources}/${id}`, record);
-  return { ...record, ...evaluateSourceFreshness(record, now()) };
+  return { ...record, ...evaluateSourceFreshness(record, nowMs) };
 }
 
 export async function getCompanySource(db, id, { now = Date.now } = {}) {
   const doc = await db.read(`${COLLECTIONS.companySources}/${id}`);
   if (!doc) return null;
-  return { ...doc, id: doc.id || id, ...evaluateSourceFreshness(doc, now()) };
+  return { ...doc, id: doc.id || id, ...evaluateSourceFreshness(doc, resolveNowMs(now)) };
 }
 
 export async function listCompanySources(db, { category = '', kind = '', includeArchived = false, now = Date.now } = {}) {
   const rows = await db.query('', COLLECTIONS.companySources, [], { noOrderBy: true, limit: 300 });
-  const nowMs = now();
+  const nowMs = resolveNowMs(now);
   const normCat = category ? normalizeCategory(category) : '';
   return rows
     .filter((r) => (includeArchived || r.status !== 'archived'))
@@ -303,7 +310,7 @@ export async function listCompanySources(db, { category = '', kind = '', include
 export async function archiveCompanySource(db, id, { now = Date.now } = {}) {
   const cur = await db.read(`${COLLECTIONS.companySources}/${id}`);
   if (!cur) return null;
-  const updated = { ...cur, status: 'archived', updatedAt: new Date(now()).toISOString() };
+  const updated = { ...cur, status: 'archived', updatedAt: new Date(resolveNowMs(now)).toISOString() };
   await db.write(`${COLLECTIONS.companySources}/${id}`, updated);
   return updated;
 }
@@ -317,7 +324,7 @@ export async function upsertCompanyPrecedent(db, input = {}, { now = Date.now } 
   const redactTerms = Array.isArray(input.redactTerms) ? input.redactTerms : [];
   const question = sanitizePrecedentText(rawQuestion, { redactTerms });
   const approvedAnswer = sanitizePrecedentText(rawAnswer, { redactTerms });
-  const nowIso = new Date(now()).toISOString();
+  const nowIso = new Date(resolveNowMs(now)).toISOString();
   const id = String(
     input.id || `prec_${sha256(`${question}|${input.category || 'general'}`).slice(0, 12)}`,
   ).replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -361,7 +368,7 @@ export async function retireCompanyPrecedent(db, id, { reason = '', now = Date.n
     ...cur,
     status: 'retired',
     retiredReason: String(reason || '').trim(),
-    updatedAt: new Date(now()).toISOString(),
+    updatedAt: new Date(resolveNowMs(now)).toISOString(),
   };
   await db.write(`${COLLECTIONS.companyPrecedents}/${id}`, updated);
   return updated;
@@ -400,10 +407,10 @@ export async function searchCompanyKnowledge(db, {
   const wantSources = kind === 'all' || kind === 'sources' || kind === 'source';
   const wantPrecedents = kind === 'all' || kind === 'precedents' || kind === 'precedent';
   const normCat = category ? normalizeCategory(category) : '';
-  const nowMs = now();
+  const nowMs = resolveNowMs(now);
 
   const [sources, precedents] = await Promise.all([
-    wantSources ? listCompanySources(db, { category: normCat, now: () => nowMs }) : [],
+    wantSources ? listCompanySources(db, { category: normCat, now: nowMs }) : [],
     wantPrecedents ? listCompanyPrecedents(db, { category: normCat }) : [],
   ]);
 

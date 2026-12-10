@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory, createMemoryFiles } from '../../../agent/organs/temporal-memory/memory.mjs';
+import { COLLECTIONS } from '../../../agent/storage/collections.mjs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   chunkDocumentText,
   evaluateSourceFreshness,
@@ -98,4 +103,77 @@ test('upsert, search, freshness evaluation, and recall rendering work cleanly to
   assert.match(block, /STALE/);
   assert.equal(resolveKnowledgeProjectId({ company_knowledge_project: 'shared-hub-123' }, 'local-1'), 'shared-hub-123');
   assert.equal(evaluateSourceFreshness({ driveModifiedTime: '2026-12-09T00:00:00Z', freshnessDays: 30 }, t).isStale, false);
+});
+
+test('searchCompanyKnowledge accepts numeric now timestamps and memory.recall injects KB hits cleanly', async () => {
+  const store = new Map();
+  const baseDb = {
+    async read(path) {
+      const v = store.get(path);
+      return v ? structuredClone(v) : null;
+    },
+    async write(path, data) {
+      store.set(path, { ...structuredClone(data), id: path.split('/').pop() });
+      return store.get(path);
+    },
+    async query(_parent, col) {
+      const prefix = `${col}/`;
+      return [...store.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => structuredClone(v));
+    },
+  };
+  const db = {
+    read: baseDb.read,
+    write: baseDb.write,
+    query: async (...args) => {
+      if (args.length === 1 && typeof args[0] === 'object') {
+        return baseDb.query('', args[0].collectionId);
+      }
+      return baseDb.query(...args);
+    },
+  };
+  const nowMs = Date.parse('2026-12-10T10:00:00Z');
+  await upsertCompanySource(db, {
+    kind: 'drive_doc',
+    title: 'Security Posture Overview',
+    category: 'security',
+    driveId: 'doc_sec_002',
+    driveModifiedTime: '2026-12-09T00:00:00Z',
+    content: '# Breach SLA\nStandard security breach notification window is 48 hours.',
+  }, { now: nowMs });
+  await upsertCompanyPrecedent(db, {
+    category: 'privacy',
+    topic: 'Breach Notification',
+    question: 'Can we accept 12-hour breach notification?',
+    approvedAnswer: 'Standard is 48 hours.',
+    fallbackPosition: '36-hour enterprise fallback approved by Counsel.',
+    sourceRef: 'SIM-MAT-1001',
+  }, { now: nowMs });
+
+  const numericHits = await searchCompanyKnowledge(db, { query: 'breach notification SLA', limit: 5, now: nowMs });
+  assert.equal(numericHits.length, 2);
+
+  const dir = mkdtempSync(join(tmpdir(), 'kb-mem-'));
+  const files = createMemoryFiles({
+    workingMemoryFile: join(dir, 'MEMORY.md'),
+    deepTruthsFile: join(dir, 'DEEP_TRUTHS.md'),
+  });
+  const logs = [];
+  const calls = [];
+  const mem = createMemory({
+    db,
+    callAgent: async (_name, payload) => {
+      calls.push(payload.instruction);
+      return { success: true, output: 'No relevant context found.' };
+    },
+    files,
+    clock: () => nowMs,
+    log: (level, message) => logs.push({ level, message }),
+  });
+
+  await mem.recall('Review breach notification SLA request');
+  assert.equal(logs.some((l) => l.level === 'WARN' && /company knowledge search failed/i.test(l.message)), false);
+  const telemetry = logs.find((l) => /recall_layers/.test(l.message));
+  assert.ok(telemetry && /kbHits=2\b/.test(telemetry.message), `expected kbHits=2, got ${telemetry?.message}`);
+  assert.match(calls[0], /## Company Knowledge \(authoritative sources & approved precedents\)/);
+  assert.match(calls[0], /36-hour enterprise fallback/);
 });
