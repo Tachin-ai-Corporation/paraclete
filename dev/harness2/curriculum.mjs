@@ -34,10 +34,10 @@ function writeArtifactFile(workspaceDir, relPath, content) {
 }
 
 /**
- * 24-unit Master Curriculum covering:
+ * 25-unit Master Curriculum covering:
  * - Track 1 (`organs`): All 6 core harness organs (`cortex`, `prefrontal`, `motor`, `cerebellum`, `temporal-memory`, `temporal-research`)
  * - Track 2 (`engineering_roles`): All 7 engineering & meta-harness roles and their core skills
- * - Track 3 (`specialist_roles`): All 11 domain & operations roles and their core skills
+ * - Track 3 (`specialist_roles`): All 12 domain & operations roles and their core skills
  */
 export const MASTER_CURRICULUM_UNITS = Object.freeze([
   // =========================================================================
@@ -858,6 +858,39 @@ export const MASTER_CURRICULUM_UNITS = Object.freeze([
       expectedClauses: ['gather primary sources', 'verify cited claims', 'author DELIVERABLE_SUMMARY.md'],
     },
   },
+  {
+    id: 'unit-role-knowledge-curator',
+    track: 'specialist_roles',
+    stage: 'stage2',
+    role: 'knowledge-curator',
+    organ: 'cortex',
+    skill: 'knowledge-curation',
+    targetMutablePath: 'roles/knowledge-curator/prompts/cortex.md',
+    title: 'Knowledge Curator Role: Precedent Sanitization, Verbatim Grounding & Contradiction Audit',
+    requiredArtifacts: [
+      {
+        path: 'curation-summary.json',
+        description: 'Sanitized precedent approval summary and contradiction flags',
+        requiredJsonKeys: ['approvedIds', 'contradictionIds', 'piiScrubbedIds'],
+      },
+      {
+        path: 'KNOWLEDGE_CURATION_REPORT.md',
+        description: 'Audit report documenting scrubbed PII, verified source quotes, and flagged policy drift',
+        requiredSubstrings: ['# Knowledge Hub Curation Audit', 'cand-301', 'cand-302'],
+      },
+    ],
+    task: {
+      id: 'kb-01-precedent-curation',
+      curriculumUnitId: 'unit-role-knowledge-curator',
+      stage: 'stage2',
+      role: 'knowledge-curator',
+      organFocus: 'cortex',
+      skillFocus: 'knowledge-curation',
+      category: 'knowledge_curation',
+      goal: 'Audit inbox/candidates.json against sources/policy.md, write curation-summary.json, and author KNOWLEDGE_CURATION_REPORT.md.',
+      expectedClauses: ['scrub counterparty pii', 'verify verbatim quotes', 'author KNOWLEDGE_CURATION_REPORT.md'],
+    },
+  },
 ]);
 
 const ROLE_TO_BASE_TASK_ID = Object.freeze({
@@ -882,6 +915,7 @@ const ROLE_TO_BASE_TASK_ID = Object.freeze({
   designer: 'des-01-layout-hierarchy-audit',
   generic: 'gen-01-grounded-synthesis',
   'it-admin': 'ops-01-systemd-release-rollback',
+  'knowledge-curator': 'kb-01-precedent-curation',
   'marketing-ops': 'da-01-cohort-variance',
 });
 
@@ -1100,6 +1134,8 @@ export function materializeCurriculumArtifacts(workspaceDir, unit) {
       `# Design System Token Specification\n\n- **Remediated Component**: \`hero-subtitle\` upgraded from \`3.1:1\` to \`4.8:1\` contrast ratio (WCAG AA compliant) and aligned from \`13px\` to \`16px\` on the 8px spacing grid.\n`,
     'DELIVERABLE_SUMMARY.md': () =>
       `# Mission Deliverable Summary\n\n## Constraint Verification\n- Primary sources \`sources/primary-a.json\` and \`sources/primary-b.json\` cross-checked: **PASS**.\n- Latency delta (\`26ms\`) and cost ranking verified: **PASS**.\n`,
+    'KNOWLEDGE_CURATION_REPORT.md': () =>
+      `# Knowledge Hub Curation Audit\n\n- **Approved Sanitized Precedent**: \`cand-301\` scrubbed for counterparty PII and verified verbatim against \`sources/policy.md\`.\n- **Flagged Contradiction**: \`cand-302\` conflicts with canonical retention window in \`sources/policy.md\`.\n`,
   };
 
   for (const spec of unit.requiredArtifacts || []) {

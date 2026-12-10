@@ -49,6 +49,7 @@ export const DEFAULT_ROLES = Object.freeze([
   'finance-analyst',
   'finance-ops',
   'it-admin',
+  'knowledge-curator',
   'legal-advisor',
   'marketing-ops',
   'project-manager',
