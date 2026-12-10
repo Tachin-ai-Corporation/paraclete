@@ -71,7 +71,7 @@ The build's root is the repo for this reason (`next.config.mjs`).
 
 | Collection | The dashboard | Rules it keeps |
 |---|---|---|
-| `users` | owns | One document per email, lowercase |
+| `users` | owns | One document per email, lowercase; also stores each person's notice read state (`notices_read_ids`, `notices_unread_ids`, `notices_read_through_ts`) via field mask |
 | `threads` | creates one per user | Patches only its own fields; the agent writes `channel`, `last_turn_at`, `summary`, `summary_through_ts` |
 | `messages` | writes the user's messages; reads all | `{ text, timestamp (Firestore timestamp), processed: false, sender (email), sender_name, thread_id, attachments: [{ name, size, gcsPath }] }`; `text` may be empty when files go alone |
 | `files` | writes `'in'` records when an upload completes; marks one used by the message that carries it; reads a mission's `'out'` records | An `'in'` record's id is its upload id and it is created only if absent; `created_by` is the uploader. Marking it used sets `message_id`, in the same commit as the message, only if the record is unchanged since it was read (an `updateTime` precondition). Never writes `'out'` records: the agent does |

@@ -1,6 +1,5 @@
 /* The Chat page fills the viewport beside the sidebar: the conversation scrolls inside its own list,
-   with the composer pinned below it and the notices panel to the right. On narrower screens the
-   notices drop below the conversation. Files dragged over the conversation show where they will go. */
+   with the composer pinned below it. Files dragged over the conversation show where they will go. */
 .chat {
   display: flex;
   height: 100vh;
@@ -43,11 +42,6 @@
   background: color-mix(in srgb, var(--bg-app) 84%, transparent);
   backdrop-filter: saturate(160%) blur(14px);
   -webkit-backdrop-filter: saturate(160%) blur(14px);
-}
-
-@media (max-width: 1100px) {
-  .chat { flex-direction: column; height: auto; }
-  .conversation { flex: 0 0 auto; height: 100vh; height: 100dvh; }
 }
 
 @media (max-width: 760px) {

@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDashboard } from '../../harness.mjs';
 import {
-  AGENT_SENDER, MAX_MESSAGE_CHARS, OPEN_STATUSES, earsWouldDrop, ensureThread, listMessages, listNotices, sendMessage,
-  threadIdFor, threadPresence,
+  AGENT_SENDER, MAX_MESSAGE_CHARS, OPEN_STATUSES, earsWouldDrop, ensureThread, isNoticeRead,
+  listMessages, listNotices, markNotices, sendMessage, threadIdFor, threadPresence,
 } from '../../../../dashboard/lib/server/chat.mjs';
 import { dashboardMessage } from '../../../../dev/say.mjs';
 import { firestoreEncode } from '../../../../agent/storage/firestore.mjs';
@@ -406,13 +406,68 @@ test("notices are the agent's messages with no thread, newest first, the same fo
   const stored = Object.entries(dash.firestore.dump()).filter(([path]) => path.startsWith('messages/')).map(([, doc]) => doc.fields);
   assert.equal(stored.filter((fields) => !('thread_id' in fields)).length, 2, 'the mouth leaves thread_id out of unaddressed messages');
 
-  const { notices } = await listNotices(runtime);
+  const { notices, unread_count } = await listNotices(runtime);
   assert.deepEqual(notices.map((n) => n.text), ['Weekly report attached.', 'Memory consolidated.']);
+  assert.equal(unread_count, 2);
   assert.equal(notices[0].thread_id, null);
   assert.equal(notices[0].from, 'agent');
+  assert.equal(notices[0].read, false);
   assert.deepEqual(notices[0].attachments, [{ name: 'week.pdf', size: 99, gcsPath: 'files/out/w-9/week.pdf', downloadable: true }]);
   assert.deepEqual((await listNotices(runtime, { limit: 1 })).notices.map((n) => n.text), ['Weekly report attached.']);
   assert.equal((await listNotices(runtime, { limit: 'many' })).notices.length, 2);
+});
+
+test('notices track per-user read/unread state cleanly on users/{email}', async (t) => {
+  const dash = await startDashboard();
+  t.after(dash.stop);
+  const { runtime } = dash;
+  await dash.seed({
+    'users/ada@example.com': { email: ADA.email, role: 'member', added_by: ZOE.email, added_at: T0.toISOString() },
+    'users/zoe@example.com': { email: ZOE.email, role: 'admin', added_by: 'installer@example.com', added_at: T0.toISOString() },
+  });
+  await agentSays(dash, { text: 'Daily triage complete.', when: at(20) });
+  await agentSays(dash, { text: 'Weekly billing summary.', when: at(30) });
+
+  const initialAda = await listNotices(runtime, { user: ADA });
+  assert.equal(initialAda.unread_count, 2);
+  assert.deepEqual(initialAda.notices.map((n) => n.read), [false, false]);
+  const [newest, older] = initialAda.notices;
+
+  // Marking one notice read updates Ada only and keeps Ada's existing user fields intact.
+  await markNotices(runtime, { user: ADA, ids: [newest.id], read: true, now: at(35) });
+  const afterOneAda = await listNotices(runtime, { user: ADA });
+  assert.equal(afterOneAda.unread_count, 1);
+  assert.deepEqual(afterOneAda.notices.map((n) => n.read), [true, false]);
+  const storedAda = await dash.doc('users/ada@example.com');
+  assert.equal(storedAda.role, 'member');
+  assert.equal(storedAda.added_by, ZOE.email);
+
+  // Zoe's read state stays untouched.
+  const zoeStillUnread = await listNotices(runtime, { user: ZOE });
+  assert.equal(zoeStillUnread.unread_count, 2);
+
+  // markAll marks existing notices read up to `through`; a subsequent notice still shows unread.
+  await markNotices(runtime, { user: ADA, markAll: true, ids: [newest.id, older.id], through: newest.timestamp, now: at(40) });
+  assert.equal((await listNotices(runtime, { user: ADA })).unread_count, 0);
+
+  // Explicit unread override flips an already-read notice back to unread even under read_through_ts.
+  await markNotices(runtime, { user: ADA, ids: [older.id], read: false, now: at(45) });
+  const toggledBack = await listNotices(runtime, { user: ADA });
+  assert.equal(toggledBack.unread_count, 1);
+  assert.deepEqual(toggledBack.notices.map((n) => n.read), [true, false]);
+
+  // A newer notice arriving after `through` is unread.
+  await agentSays(dash, { text: 'Fresh alert arrived.', when: at(50) });
+  const withFresh = await listNotices(runtime, { user: ADA });
+  assert.equal(withFresh.unread_count, 2);
+  assert.equal(withFresh.notices[0].read, false);
+
+  // Validation checks on markNotices.
+  await assert.rejects(markNotices(runtime, { user: ADA, ids: [] }), (err) => err.status === 400);
+  await assert.rejects(markNotices(runtime, { user: ADA, ids: ['bad/id'] }), (err) => err.status === 400);
+  await assert.rejects(markNotices(runtime, { user: ADA, markAll: true, read: false }), (err) => err.status === 400);
+  await assert.rejects(markNotices(runtime, { user: { email: 'nobody@example.com' }, ids: [newest.id] }), (err) => err.status === 404);
+  assert.equal(isNoticeRead({ id: 'x', timestamp: at(10).toISOString() }, null), false);
 });
 
 test('an outage reads as an error, never as an empty conversation', async (t) => {
