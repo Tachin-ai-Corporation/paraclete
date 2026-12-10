@@ -1,10 +1,10 @@
 'use client';
 // dashboard/components/chat/ChatView.jsx: the Chat page, the dashboard's home. The signed-in user's
 // own conversation with the agent: the messages (polled every few seconds while the tab is visible,
-// older ones loaded on demand), the missions the conversation started while they run, the composer,
-// and a side panel of the agent's notices that belong to no conversation. Everything is read through
-// /api/chat/*, which only ever serves the caller's own thread. Files dropped anywhere on the
-// conversation join the composer's (use-uploads.js), and go with the next message.
+// older ones loaded on demand), the missions the conversation started while they run, and the
+// composer. Everything is read through /api/chat/*, which only ever serves the caller's own thread.
+// Files dropped anywhere on the conversation join the composer's (use-uploads.js), and go with the
+// next message. Notices from the agent live behind the top notification bell (NoticesBell.jsx).
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/client/api.js';
@@ -13,7 +13,6 @@ import { mergeMessages, pollSince, replyState } from './conversation.js';
 import { MessageList } from './MessageList.jsx';
 import { Presence } from './Presence.jsx';
 import { Composer } from './Composer.jsx';
-import { Notices } from './Notices.jsx';
 import { useUploads } from './use-uploads.js';
 import { draggingFiles, filesOf } from './upload-list.js';
 import styles from './ChatView.module.css';
@@ -135,7 +134,6 @@ export function ChatView({ agentName }) {
         <Presence missions={missions} />
         <Composer agentName={agentName} onSend={send} uploads={uploads} />
       </section>
-      <Notices agentName={agentName} />
     </div>
   );
 }

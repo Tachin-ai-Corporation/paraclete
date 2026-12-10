@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { firestoreEncode, StoreConflict } from '../../../agent/storage/firestore.mjs';
+import { DASHBOARD_ROLES } from '../../../agent/storage/dashboard-users.mjs';
 import { ENVELOPE_STATUSES, TERMINAL_STATUSES } from '../../../agent/work/work-transitions.mjs';
 import { HttpError } from './errors.mjs';
 import { newDocId } from './commands.mjs';
@@ -41,9 +42,11 @@ const PRESENCE_SCAN = 200;
  * The agent's newest messages read to find the ones that belong to no thread. Every one read is a
  * billed Firestore read on each poll, so this bounds how far back notices reach.
  */
-const NOTICE_SCAN = 100;
-const DEFAULT_NOTICES = 8;
-const MAX_NOTICES = 20;
+const NOTICE_SCAN = 150;
+const DEFAULT_NOTICES = 50;
+const MAX_NOTICES = 100;
+const MAX_TRACKED_NOTICE_IDS = 200;
+const NOTICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const TITLE_CHARS = 120;
 const STEP_CHARS = 160;
 
@@ -383,20 +386,171 @@ export async function threadPresence(runtime, { user }) {
 }
 
 /**
+ * Extracts a user's stored notice read/unread tracking state from their `users/{email}` record.
+ */
+function readStateOf(userDoc) {
+  const readIds = new Set(
+    Array.isArray(userDoc?.notices_read_ids)
+      ? userDoc.notices_read_ids.filter((id) => typeof id === 'string' && id)
+      : [],
+  );
+  const unreadIds = new Set(
+    Array.isArray(userDoc?.notices_unread_ids)
+      ? userDoc.notices_unread_ids.filter((id) => typeof id === 'string' && id)
+      : [],
+  );
+  const throughIso = isoOf(userDoc?.notices_read_through_ts);
+  const throughMs = throughIso ? Date.parse(throughIso) : NaN;
+  return {
+    readIds,
+    unreadIds,
+    readThroughMs: Number.isFinite(throughMs) ? throughMs : null,
+  };
+}
+
+/**
+ * Whether a notice counts as read for a given user's read-tracking state. Pure.
+ *
+ * @param {{id: string, timestamp?: string|null}} notice
+ * @param {{readIds: Set<string>, unreadIds: Set<string>, readThroughMs: number|null}|null} readState
+ * @returns {boolean}
+ */
+export function isNoticeRead(notice, readState) {
+  if (!readState || !notice?.id) return false;
+  if (readState.unreadIds.has(notice.id)) return false;
+  if (readState.readIds.has(notice.id)) return true;
+  const ts = notice.timestamp ? Date.parse(notice.timestamp) : NaN;
+  if (readState.readThroughMs !== null && Number.isFinite(ts) && ts <= readState.readThroughMs) return true;
+  return false;
+}
+
+function dedupeTail(list, max = MAX_TRACKED_NOTICE_IDS) {
+  const seen = new Set();
+  const rev = [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const id = list[i];
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    rev.push(id);
+    if (rev.length >= max) break;
+  }
+  return rev.reverse();
+}
+
+function nextNoticeReadFields(userDoc, { ids = [], read = true, markAll = false, cutoffIso = null }) {
+  if (markAll) {
+    const prevMs = Date.parse(isoOf(userDoc?.notices_read_through_ts) || '');
+    const cutMs = Date.parse(cutoffIso);
+    const throughIso = Number.isFinite(prevMs) && prevMs > cutMs
+      ? new Date(prevMs).toISOString()
+      : cutoffIso;
+    return {
+      notices_read_ids: dedupeTail(ids),
+      notices_unread_ids: [],
+      notices_read_through_ts: throughIso,
+    };
+  }
+  const prevRead = Array.isArray(userDoc?.notices_read_ids)
+    ? userDoc.notices_read_ids.filter((x) => typeof x === 'string')
+    : [];
+  const prevUnread = Array.isArray(userDoc?.notices_unread_ids)
+    ? userDoc.notices_unread_ids.filter((x) => typeof x === 'string')
+    : [];
+  const targetSet = new Set(ids);
+  const notices_read_ids = read
+    ? dedupeTail([...prevRead.filter((id) => !targetSet.has(id)), ...ids])
+    : dedupeTail(prevRead.filter((id) => !targetSet.has(id)));
+  const notices_unread_ids = read
+    ? prevUnread.filter((id) => !targetSet.has(id))
+    : dedupeTail([...prevUnread.filter((id) => !targetSet.has(id)), ...ids]);
+  return {
+    notices_read_ids,
+    notices_unread_ids,
+    notices_read_through_ts: isoOf(userDoc?.notices_read_through_ts),
+  };
+}
+
+/**
  * The agent's newest messages that belong to no thread: the outcome of work nobody in particular
  * asked for, such as a responsibility's report. The mouth writes them without a `thread_id`
  * (dashboardMessageFields in agent/providers/channel.mjs), and Firestore cannot query for a missing
  * field, so this reads the agent's newest messages (the `sender` + `timestamp` index) and keeps the
- * unaddressed ones. Every user sees them.
+ * unaddressed ones. When `user` is given, merges per-user read state from `users/{email}`.
  *
  * @param {object} runtime
- * @param {{limit?: number|string}} [o]
- * @returns {Promise<{notices: object[]}>} newest first
+ * @param {{user?: {email?: string}|null, limit?: number|string}} [o]
+ * @returns {Promise<{notices: object[], unread_count: number}>} newest first
  */
-export async function listNotices(runtime, { limit = DEFAULT_NOTICES } = {}) {
+export async function listNotices(runtime, { user = null, limit = DEFAULT_NOTICES } = {}) {
   const n = Math.min(Math.max(Number.parseInt(limit, 10) || DEFAULT_NOTICES, 1), MAX_NOTICES);
-  const rows = await runtime.db.query('', runtime.collections.messages, [
-    { field: 'sender', op: 'EQUAL', value: { stringValue: AGENT_SENDER } },
-  ], { orderBy: 'timestamp', orderDirection: 'DESCENDING', limit: NOTICE_SCAN, strict: true });
-  return { notices: rows.filter((row) => !row.thread_id).slice(0, n).map((row) => shapeMessage(runtime, row)) };
+  const email = typeof user?.email === 'string' && user.email.trim()
+    ? user.email.trim().toLowerCase()
+    : null;
+  const [rows, userDoc] = await Promise.all([
+    runtime.db.query('', runtime.collections.messages, [
+      { field: 'sender', op: 'EQUAL', value: { stringValue: AGENT_SENDER } },
+    ], { orderBy: 'timestamp', orderDirection: 'DESCENDING', limit: NOTICE_SCAN, strict: true }),
+    email ? runtime.db.read(`${runtime.collections.users}/${email}`, { strict: true }) : Promise.resolve(null),
+  ]);
+  const readState = readStateOf(userDoc);
+  const notices = rows
+    .filter((row) => !row.thread_id)
+    .slice(0, n)
+    .map((row) => {
+      const shaped = shapeMessage(runtime, row);
+      return { ...shaped, read: isNoticeRead(shaped, readState) };
+    });
+  const unread_count = notices.reduce((acc, item) => acc + (item.read ? 0 : 1), 0);
+  return { notices, unread_count };
+}
+
+/**
+ * Updates per-user notice read/unread state on `users/{email}` using a compare-and-swap field-masked
+ * patch (preserves `role`, `added_by`, `added_at`, etc.).
+ *
+ * @param {object} runtime
+ * @param {{user: {email: string}, ids?: string[], read?: boolean, markAll?: boolean, through?: string|null, now?: Date}} o
+ * @returns {Promise<{ok: true, notices_read_through_ts: string|null}>}
+ */
+export async function markNotices(runtime, {
+  user, ids = [], read = true, markAll = false, through = null, now = new Date(),
+}) {
+  const email = typeof user?.email === 'string' ? user.email.trim().toLowerCase() : '';
+  if (!email) throw new HttpError(400, 'a signed-in user is required');
+  if (typeof read !== 'boolean') throw new HttpError(400, "'read' must be true or false");
+  if (!Array.isArray(ids)) throw new HttpError(400, "'ids' must be an array of notice ids");
+  const cleanIds = ids.map((id) => (typeof id === 'string' ? id.trim() : ''));
+  if (cleanIds.some((id) => !NOTICE_ID_PATTERN.test(id))) {
+    throw new HttpError(400, "'ids' contains an invalid notice id");
+  }
+  if (cleanIds.length > MAX_TRACKED_NOTICE_IDS) {
+    throw new HttpError(400, `at most ${MAX_TRACKED_NOTICE_IDS} notice ids can be updated at once`);
+  }
+  if (!markAll && cleanIds.length === 0) {
+    throw new HttpError(400, "pass 'ids' (non-empty array) or 'mark_all: true'");
+  }
+  if (markAll && read !== true) {
+    throw new HttpError(400, "'mark_all' only marks notices as read");
+  }
+
+  const cutoffIso = markAll ? (instantParam('through', through) || now.toISOString()) : null;
+  const path = `${runtime.collections.users}/${email}`;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const doc = await runtime.db.readDoc(path);
+    if (!doc || !DASHBOARD_ROLES.includes(doc.data?.role)) {
+      throw new HttpError(404, `${email} is not a user`);
+    }
+    const fields = nextNoticeReadFields(doc.data, { ids: cleanIds, read, markAll, cutoffIso });
+    try {
+      await runtime.db.patch(path, Object.keys(fields), firestoreEncode(fields), {
+        strict: true,
+        precondition: { updateTime: doc.updateTime },
+      });
+      return { ok: true, notices_read_through_ts: fields.notices_read_through_ts };
+    } catch (err) {
+      if (!(err instanceof StoreConflict)) throw err;
+    }
+  }
+  throw new HttpError(409, 'your notice state changed at the same moment; try again');
 }

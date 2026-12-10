@@ -14,11 +14,19 @@
   border-right: 1px solid var(--border);
 }
 
+.topRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 2px var(--space-1) var(--space-2);
+}
+
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px var(--space-2) var(--space-2);
+  padding: 0 var(--space-1);
   font-weight: 650;
   font-size: 1.05rem;
   letter-spacing: -0.02em;
@@ -103,7 +111,7 @@
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
   .sidebar { position: static; height: auto; width: 100%; flex-basis: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
-  .brand { padding-bottom: 2px; }
+  .topRow { width: 100%; padding-bottom: 2px; }
   .nav { flex-direction: row; flex-wrap: wrap; }
   .user { display: none; }
 }

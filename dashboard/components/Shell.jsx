@@ -1,10 +1,12 @@
 'use client';
 // dashboard/components/Shell.jsx: the frame around every page for a signed-in user: the agent's name
-// and install state, the navigation (with the count of approvals waiting), and who is signed in.
+// and install state, the top notification bell, the navigation (with the count of approvals
+// waiting), and who is signed in.
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { usePoll } from '@/lib/client/use-poll.js';
+import { NoticesBell } from '@/components/notices/NoticesBell.jsx';
 import styles from './Shell.module.css';
 
 const NAV = [
@@ -31,9 +33,12 @@ export function Shell({ user, agentName, children }) {
   return (
     <div className={styles.shell}>
       <aside className={styles.sidebar}>
-        <div className={styles.brand}>
-          <span className="orb" aria-hidden="true" />
-          <span>Paraclete</span>
+        <div className={styles.topRow}>
+          <div className={styles.brand}>
+            <span className="orb" aria-hidden="true" />
+            <span>Paraclete</span>
+          </div>
+          <NoticesBell agentName={agentName} />
         </div>
         <div className={styles.agent}>
           <div className={styles.avatar} aria-hidden="true">{(agentName || 'P').charAt(0).toUpperCase()}</div>
