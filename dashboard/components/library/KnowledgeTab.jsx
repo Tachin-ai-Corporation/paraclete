@@ -187,7 +187,19 @@ export function KnowledgeTab({ isAdmin }) {
                   {sources.map((s) => (
                     <tr key={s.id}>
                       <td>
-                        <div><strong>{s.title}</strong></div>
+                        <div>
+                          {s.webViewLink || s.driveId ? (
+                            <a
+                              href={s.webViewLink || `https://drive.google.com/open?id=${encodeURIComponent(s.driveId)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <strong>{s.title}</strong> <span aria-hidden="true">↗</span>
+                            </a>
+                          ) : (
+                            <strong>{s.title}</strong>
+                          )}
+                        </div>
                         <div className="muted">{s.driveId ? `drive:${s.driveId}` : s.id} · {(s.headings || []).slice(0, 3).join(', ') || s.kind}</div>
                       </td>
                       <td><span className="badge badge-plain">{s.category}</span></td>
