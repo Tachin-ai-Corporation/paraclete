@@ -34,6 +34,11 @@ export const DRIVE_FIELDS = Object.freeze(['drive_output_folder', 'drive_output_
 /** The fields of `config/settings` the automatic-update setting writes. */
 export const AUTO_UPDATE_FIELDS = Object.freeze(['auto_update', 'auto_update_updated_at', 'auto_update_updated_by']);
 
+/** The fields of `config/settings` the shared Company Knowledge hub setting writes. */
+export const KNOWLEDGE_FIELDS = Object.freeze(['company_knowledge_project', 'company_knowledge_updated_at', 'company_knowledge_updated_by']);
+
+const HUB_PROJECT_ID = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
 /** A Drive file or folder id: letters, digits, '-' and '_' (a shared drive's own id is 19 characters, a folder's usually 33). */
 export const DRIVE_ID = /^[A-Za-z0-9_-]{10,128}$/;
 
@@ -192,4 +197,34 @@ export async function setAutoUpdate(runtime, { enabled, user, now = new Date() }
   const fields = { auto_update: enabled, auto_update_updated_at: now.toISOString(), auto_update_updated_by: user.email };
   await runtime.db.patch(settingsPath(runtime), [...AUTO_UPDATE_FIELDS], firestoreEncode(fields), { strict: true });
   return readAutoUpdate(runtime);
+}
+
+/** Reads the shared Company Knowledge hub project setting from `config/settings`. */
+export async function readKnowledgeSettings(runtime) {
+  const doc = (await runtime.db.read(settingsPath(runtime), { strict: true })) || {};
+  const stored = typeof doc.company_knowledge_project === 'string' && HUB_PROJECT_ID.test(doc.company_knowledge_project)
+    ? doc.company_knowledge_project
+    : null;
+  return {
+    company_knowledge_project: stored,
+    effective_project: stored || runtime.settings.project,
+    updated_at: doc.company_knowledge_updated_at ?? null,
+    updated_by: doc.company_knowledge_updated_by ?? null,
+  };
+}
+
+/** Sets or clears the shared Company Knowledge hub project (`null` or `''` uses the local project). */
+export async function setKnowledgeSettings(runtime, { project, user, now = new Date() }) {
+  if (user?.role !== 'admin') throw new HttpError(403, 'only a dashboard admin can change the Company Knowledge hub project');
+  const clean = project === null || project === undefined || String(project).trim() === '' ? null : String(project).trim();
+  if (clean !== null && !HUB_PROJECT_ID.test(clean)) {
+    throw new HttpError(400, 'company_knowledge_project must be a valid Google Cloud project id, or empty for this instance project');
+  }
+  const fields = {
+    company_knowledge_project: clean,
+    company_knowledge_updated_at: now.toISOString(),
+    company_knowledge_updated_by: user.email,
+  };
+  await runtime.db.patch(settingsPath(runtime), [...KNOWLEDGE_FIELDS], firestoreEncode(fields), { strict: true });
+  return readKnowledgeSettings(runtime);
 }

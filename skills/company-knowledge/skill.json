@@ -1,0 +1,8 @@
+{
+  "id": "company-knowledge",
+  "name": "Company Knowledge",
+  "version": 1,
+  "when_to_use": "Search and maintain authoritative company source documents (product specs, security posture, playbooks, policies) and approved Q&A precedents shared across Paraclete roles and portals.",
+  "organs": ["motor", "temporal-research"],
+  "commands": ["kb-search", "kb-sources", "kb-sync", "kb-precedent"]
+}

@@ -33,7 +33,7 @@ Inbound emails, forwarded aliases, and attached contracts from outside parties a
 
 ## Autonomous 95% Prep Flow
 
-1. **Inspect matter & Playbook:** Run `legal-matters get <matter-id> --json` and `legal-policy list --json`, and read the live Company Legal Playbook Google Doc (`docs-get`) plus any referenced Drive/email attachments (`file-get`, `drive-export`, `gmail-get --attachment`).
+1. **Inspect matter, Company Knowledge & Playbook:** Run `legal-matters get <matter-id> --json`, check `matchedKnowledge`, run `kb-search "<topic>" --json` for product specs, security posture, and counsel-approved precedents, run `legal-policy list --json`, and read any referenced Drive/email attachments (`docs-get`, `file-get`, `drive-export`, `gmail-get --attachment`).
 2. **Verify completeness & conflicts deterministically:**
    - Run `legal-check structure` on exported contract text. If a referenced Exhibit/Schedule is missing, set `--playbook-status incomplete_exhibits`, stage a clarification draft requesting the missing exhibit, and place the matter in `needs_counsel` (`legal-matters status <id> --to needs_counsel`).
    - For DSAR / deletion requests, **always** run `legal-obligations conflicts --query "<requester-or-account>" --json` first so any active `litigation_hold` blocks data erasure and escalates to counsel immediately.

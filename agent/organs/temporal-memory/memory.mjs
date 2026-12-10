@@ -19,6 +19,7 @@ import {
 } from './context-maintenance.mjs';
 import { renderResources, resourceKey } from '../../work/resource-ledger.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
+import { renderKnowledgeRecallBlock, resolveKnowledgeProjectId, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
 
 /** The markers around the candidates recall hands the memory organ; its prompt and skill name them. */
 export const PRELOADED_START = '--- PRE-LOADED MEMORY DATA ---';
@@ -225,7 +226,25 @@ export function createMemory({
       const known = renderResources(ledger, { limit: recallLimit, cues });
       if (known) blocks.unshift(known);
 
-      log('INFO', `[TELEMETRY] recall_layers scope=${scope} cues=${cues.length} core=${matched.length + recent.length} digestHits=${digestHits} workHits=${workHits} resourceHits=${Object.keys(ledger).length}`);
+      let kbHits = 0;
+      try {
+        let kbDb = db;
+        if (typeof db.forProject === 'function') {
+          const settingsDoc = await db.read(`${COLLECTIONS.config}/settings`).catch(() => null);
+          const kbProject = resolveKnowledgeProjectId(settingsDoc, null);
+          if (kbProject) kbDb = db.forProject(kbProject);
+        }
+        const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now });
+        const kbBlock = renderKnowledgeRecallBlock(hits, { maxChars: 1800 });
+        if (kbBlock) {
+          kbHits = hits.length;
+          blocks.push(kbBlock);
+        }
+      } catch (e) {
+        log('WARN', `recall: company knowledge search failed: ${e.message}`);
+      }
+
+      log('INFO', `[TELEMETRY] recall_layers scope=${scope} cues=${cues.length} core=${matched.length + recent.length} digestHits=${digestHits} workHits=${workHits} resourceHits=${Object.keys(ledger).length} kbHits=${kbHits}`);
 
       let candidates = blocks.join('\n\n');
       if (candidates.length > CANDIDATE_BUDGET_CHARS) candidates = `${candidates.substring(0, CANDIDATE_BUDGET_CHARS)}\n[...trimmed to budget]`;

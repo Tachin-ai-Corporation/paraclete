@@ -15,7 +15,7 @@ A Workspace role: an agent that runs unified `@legal` intake triage and helps pe
 ## Deterministic verification and Legal Desk workflow
 
 - **Local verification (`skills/legal-review/legal-check.mjs`):** Checks verbatim quotes and review-aid disclaimers (`legal-check quotes`), dangling cross-references and missing exhibits (`legal-check structure`), word-level silent counterparty edits (`legal-check diff`), and UTC notice-window date arithmetic (`legal-check dates`).
-- **Legal Desk (`skills/legal-desk/`):** When `paraclete-legal-desk` is registered in `config/addons`, `legal-matters`, `legal-triage`, `legal-redline`, `legal-draft`, `legal-reply`, `legal-note`, `legal-obligations`, `legal-policy`, `legal-audit`, and `legal-preflight` connect the agent to the human counsel cockpit over OIDC, with all inbound streams consolidated into a single `@legal` intake queue.
+- **Legal Desk (`skills/legal-desk/`) & Company Knowledge (`skills/company-knowledge/`):** When `paraclete-legal-desk` is registered in `config/addons`, `legal-matters`, `legal-triage`, `legal-redline`, `legal-draft`, `legal-reply`, `legal-note`, `legal-obligations`, `legal-policy`, `legal-audit`, and `legal-preflight` connect the agent to the human counsel cockpit over OIDC, with all inbound streams consolidated into a single `@legal` intake queue, grounded by shared `company_sources` and `company_precedents` (`kb-search`).
 
 ## Redlining without editing
 

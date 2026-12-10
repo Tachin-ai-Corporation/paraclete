@@ -26,11 +26,12 @@ import { checkWorkspace } from './workspace-check.mjs';
 import { manageWorkspaceSendAs } from './workspace-send-as.mjs';
 import { manageWorkspaceMailAccess } from './workspace-mail-access.mjs';
 import { setWorkspaceAccount, writeLastCheck, INSTANCE_FILE } from './workspace-account.mjs';
+import { runKbSync } from './kb-sync.mjs';
 
 /** Every command type, in the order README.md documents them. */
 export const COMMAND_TYPES = Object.freeze([
   'status', 'skills', 'config', 'workspace', 'brain_config', 'responsibilities',
-  'set_responsibility_enabled', 'run_responsibility', 'claude_check', 'set_model', 'vertex_models', 'set_brain_models', 'restart_service', 'upgrade', 'drive_check',
+  'set_responsibility_enabled', 'run_responsibility', 'claude_check', 'set_model', 'vertex_models', 'set_brain_models', 'restart_service', 'upgrade', 'drive_check', 'kb_sync',
   'workspace_check', 'set_workspace_account', 'workspace_send_as', 'workspace_mail_access',
 ]);
 
@@ -194,6 +195,9 @@ export function createHandlers({
     },
     drive_check: {
       run: () => checkDrive({ drive: driveClient(), db, now }),
+    },
+    kb_sync: {
+      run: (params, ctx) => runKbSync({ drive: driveClient(), db, params, now, actor: ctx.requestedBy || 'admin' }),
     },
     workspace_check: {
       run: async (params, ctx) => {

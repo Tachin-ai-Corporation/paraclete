@@ -39,6 +39,10 @@ export const COLLECTIONS = Object.freeze({
   config: 'config',
   /** Git artifact repositories: one document per repo, holding its refs. */
   gitRepos: 'git_repos',
+  /** Authoritative company source documents & registered Drive folders across all roles. */
+  companySources: 'company_sources',
+  /** Approved Q&A answers, questionnaire responses, and sanitized operational precedents. */
+  companyPrecedents: 'company_precedents',
 });
 
 /** Subcollections, named relative to their parent document. */
