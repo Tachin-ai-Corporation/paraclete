@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as drivePut from '../../../skills/drive/drive-put.mjs';
 import { createDriveClient } from '../../../agent/providers/drive.mjs';
-import { fakeDriveFetch, driveRuntime, run, googleError, SA_EMAIL, WORKSPACE } from './fakes.mjs';
+import { fakeDriveFetch, driveRuntime, run, googleError, json, SA_EMAIL, WORKSPACE } from './fakes.mjs';
 
 const OUTPUT = '1OutputFolderAbCdEfGhIjKlMnOpQrSt';
 const OTHER = '1OtherFolderBcDeFgHiJkLmNoPqRsTuV';
@@ -130,4 +130,29 @@ test('bad arguments are usage errors', async () => {
     const r = await run(drivePut, argv, { runtime });
     assert.equal(r.code, 2, argv.join(' '));
   }
+});
+
+test('a Workspace account falls back to My Drive when configured drive_output_folder returns 404, while explicit --folder still fails', async () => {
+  let calls = 0;
+  const api = fakeDriveFetch({
+    create: ({ body }) => {
+      calls += 1;
+      const metaText = Buffer.from(body).toString();
+      if (metaText.includes(OUTPUT) || metaText.includes(OTHER)) {
+        return googleError(404, 'notFound', 'File not found');
+      }
+      return json({ id: CREATED, name: 'report.md', mimeType: 'text/markdown', webViewLink: `https://drive.google.com/file/d/${CREATED}/view` });
+    },
+  });
+  const { runtime } = setup({ api, settings: { drive_output_folder: OUTPUT } });
+  const drive = createDriveClient({ instance: { project: 'your-gcp-project', workspace: WORKSPACE }, fetch: api.fetch, getDwdToken: async () => 'dwd' });
+
+  const fallback = await run(drivePut, ['--mission', 'w-1', 'out/report.md', '--json'], { runtime, drive });
+  assert.equal(fallback.code, 0, fallback.err);
+  assert.match(fallback.err, /configured Drive output folder .* is not accessible .* creating in My Drive instead/);
+  assert.equal(JSON.parse(fallback.out).folder_id, null);
+
+  const explicit = await run(drivePut, ['--mission', 'w-1', 'out/report.md', '--folder', OTHER], { runtime, drive });
+  assert.equal(explicit.code, 1);
+  assert.ok(calls >= 3);
 });

@@ -22,7 +22,7 @@ that must be deterministic.
 | Mission state | `blackboard.mjs`, `resource-ledger.mjs`, `artifacts.mjs` (mission working trees and publishing), `memory-scope.mjs` |
 | Approvals | `approvals.mjs` (the approval gate's lifecycle) |
 | Responsibilities | `scheduler.mjs`, `responsibility-store.mjs`, `responsibility-schema.mjs`, `role-packages.mjs` (reads the installed role packages' responsibilities and playbooks, generic first) |
-| Library | `process-registry.mjs` (process playbooks), `projects.mjs`, `project-context.mjs`, `deploy-target.mjs` |
+| Library | `process-registry.mjs` (process playbooks), `projects.mjs`, `project-context.mjs`, `deploy-target.mjs`, `company-knowledge.mjs` (shared company source docs and approved Q&A precedents), `company-knowledge-sync.mjs` (Drive folder/doc/Q&A sheet sync) |
 | Housekeeping | `archival.mjs` (archives finished work, cancels stale work, never a timed wait before its time), `effort.mjs` |
 
 How these fit together, from a message to a finished mission:

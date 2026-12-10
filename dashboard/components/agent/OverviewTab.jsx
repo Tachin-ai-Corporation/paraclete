@@ -6,6 +6,7 @@
 
 import { AsyncState } from '@/components/ui/AsyncState.jsx';
 import { formatBytes, formatDate, timeAgo } from '@/lib/client/format.js';
+import { addonOverviewEntries } from '../addon-links.js';
 import { Disclosure } from './Disclosure.jsx';
 import { FileText, cutNote } from './FileText.jsx';
 import { PERSONA_PARTS } from './organs.js';
@@ -114,33 +115,35 @@ function Persona({ prompts }) {
 }
 
 function AddonsState({ agent }) {
-  const sd = agent?.addons?.support_desk;
-  if (!sd?.installed) return null;
+  const entries = addonOverviewEntries(agent?.addons);
+  if (!entries.length) return null;
   return (
     <section className="card">
       <h2 className={styles.cardTitle}>Add-ons</h2>
       <dl className={styles.facts}>
-        <dt>Support Desk</dt>
-        <dd>
-          <span className={`badge ${STATUS_BADGE[sd.status] || 'badge-neutral'}`}>{sd.status || 'ready'}</span>
-          {sd.version && <span className="muted"> · {sd.version}</span>}
-        </dd>
-        {sd.custom_domain && (
-          <>
-            <dt>Custom domain</dt>
-            <dd><code>{sd.custom_domain}</code></dd>
-          </>
-        )}
-        {sd.url && (
-          <>
-            <dt>Portal</dt>
+        {entries.map((entry) => (
+          <div key={entry.key} style={{ display: 'contents' }}>
+            <dt>{entry.label}</dt>
             <dd>
-              <a href={sd.url} target="_blank" rel="noopener noreferrer">
-                Open Support Desk ↗
-              </a>
+              <span className={`badge ${STATUS_BADGE[entry.status] || 'badge-neutral'}`}>{entry.status}</span>
+              {entry.version && <span className="muted"> · {entry.version}</span>}
+              {entry.custom_domain && (
+                <>
+                  {' · '}
+                  <code>{entry.custom_domain}</code>
+                </>
+              )}
+              {entry.url && (
+                <>
+                  {' · '}
+                  <a href={entry.url} target="_blank" rel="noopener noreferrer">
+                    Open {entry.label} ↗
+                  </a>
+                </>
+              )}
             </dd>
-          </>
-        )}
+          </div>
+        ))}
       </dl>
     </section>
   );

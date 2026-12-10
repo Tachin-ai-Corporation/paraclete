@@ -53,6 +53,7 @@ A skill only one role needs goes in `roles/<id>/skills/`.
 | `web-search` | temporal-research | `web-search`, `web-fetch` (here) | Grounded web search and reading pages |
 | `files` | motor | `file-get`, `file-read`, `file-convert`, `file-make`, `file-share` (here) | Taking files in from wherever they were shared, reading them as text, converting and making office files, PDFs and images, and handing results back as mission downloads |
 | `drive` | motor, temporal-research | `drive-find`, `drive-get`, `drive-export`, `drive-put` (here) | Google Drive as the agent's own identity: finding shared files, downloading or exporting them into the mission, and handing results back as new Drive files |
+| `company-knowledge` | motor, temporal-research | `kb-search`, `kb-sources`, `kb-sync`, `kb-precedent` (here) | Shared company source documents (product, security posture, playbooks, policies) and approved Q&A precedents synced from Drive or portal approvals |
 | `secrets` | motor | `secret-read` (here) | Using a Secret Manager secret without revealing it |
 | `processes` | motor | `process-ops` | Process playbooks |
 | `telemetry` | motor | `brain-telemetry-read`, `agent-status` | Organ-turn telemetry and the instance's status |

@@ -12,11 +12,13 @@ import { useLazyCommand } from '@/components/agent/use-lazy-command.js';
 import { ResponsibilitiesTab } from './ResponsibilitiesTab.jsx';
 import { ProcessesTab } from './ProcessesTab.jsx';
 import { ProjectsTab } from './ProjectsTab.jsx';
+import { KnowledgeTab } from './KnowledgeTab.jsx';
 
 const TABS = [
   { key: 'responsibilities', label: 'Responsibilities' },
   { key: 'processes', label: 'Processes' },
   { key: 'projects', label: 'Projects' },
+  { key: 'knowledge', label: 'Knowledge' },
 ];
 const KEYS = TABS.map((tab) => tab.key);
 
@@ -46,6 +48,7 @@ export function LibraryView() {
       {tab === 'responsibilities' && <ResponsibilitiesTab list={responsibilities} isAdmin={isAdmin} />}
       {tab === 'processes' && <ProcessesTab selected={processId} onSelect={setProcessId} />}
       {tab === 'projects' && <ProjectsTab selected={projectId} onSelect={setProjectId} onOpenProcess={openProcess} />}
+      {tab === 'knowledge' && <KnowledgeTab isAdmin={isAdmin} />}
     </div>
   );
 }

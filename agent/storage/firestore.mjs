@@ -419,5 +419,18 @@ export function createClient(config) {
     return resp.json();
   }
 
-  return { read, write, query, patch, del, readDoc, commit };
+  const self = {
+    projectId: config.projectId,
+    read,
+    write,
+    query,
+    patch,
+    del,
+    readDoc,
+    commit,
+    forProject: (projectId) => (projectId && projectId !== config.projectId
+      ? createClient({ ...config, projectId })
+      : self),
+  };
+  return self;
 }

@@ -1,0 +1,15 @@
+{
+  "id": "p-nda-intake",
+  "name": "Fast-Track NDA Review",
+  "description": "Reviewing mutual and one-way NDAs against standard confidentiality playbook rules, catching hidden non-solicitation, residuals, or IP assignment clauses, and staging counsel sign-off.",
+  "narrative": "Inspect the full NDA text with legal-check structure, checking whether confidentiality is mutual or one-way, the survival duration, standard exclusions (publicly available, independently developed, compelled disclosure), and whether non-solicitation, exclusivity, non-compete, IP assignment, or broad residuals language is tucked inside confidentiality or miscellaneous clauses. Verify every quote with legal-check quotes. Stage comments or a proposed copy on any non-standard clause, record questionsForCounsel with concrete fallback options, and prepare a concise cover reply draft in Legal Desk awaiting counsel sign-off.",
+  "intent_keywords": [
+    "non-disclosure",
+    "nda",
+    "confidentiality agreement",
+    "mutual nda",
+    "mnad"
+  ],
+  "status": "active",
+  "version": 1
+}
