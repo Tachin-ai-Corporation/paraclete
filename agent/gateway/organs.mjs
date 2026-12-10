@@ -124,6 +124,7 @@ export function createOrganRegistry({ models, maxSteps, promptsDir, rolePromptsD
         id: organId,
         job: organ.job,
         ...resolveOrganModels(organId, resolvedModels),
+        strongModel: resolvedModels.strong,
         fastModel: resolvedModels.fast,
         systemPrompt: loadOrganPrompt(organId, { promptsDir, rolePromptsDir, readText }),
         toolset: [...toolset],

@@ -94,6 +94,6 @@ export function memoryMissionPlan(envelope, { unmet = '' } = {}) {
   return [{
     instruction,
     accept_criteria: String(envelope?.accept_criteria || ''),
-    tasks: [{ agent: 'temporal-memory', task }],
+    tasks: [{ agent: 'temporal-memory', task, tier: 'strong' }],
   }];
 }

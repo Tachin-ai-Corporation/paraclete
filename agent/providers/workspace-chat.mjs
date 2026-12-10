@@ -58,6 +58,7 @@ export function parseMessage(raw = {}) {
     lastUpdateTime: raw.lastUpdateTime || null,
     deleteTime: raw.deleteTime || null,
     text: raw.text ?? raw.formattedText ?? '',
+    ...(raw.formattedText ? { formattedText: raw.formattedText } : {}),
     argumentText: raw.argumentText ?? '',
     attachments: Array.isArray(raw.attachment)
       ? raw.attachment.map((a) => ({ name: a.name || '', contentName: a.contentName || '', contentType: a.contentType || '' }))

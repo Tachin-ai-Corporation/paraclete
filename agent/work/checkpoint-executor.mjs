@@ -150,7 +150,8 @@ function readTask(task) {
   const writes = Array.isArray(t.writes)
     ? t.writes.filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim())
     : [];
-  const tier = typeof t.tier === 'string' && t.tier.trim().toLowerCase() === 'fast' ? 'fast' : 'strong';
+  const rawTier = typeof t.tier === 'string' ? t.tier.trim().toLowerCase() : '';
+  const tier = rawTier === 'fast' ? 'fast' : (rawTier === 'strong' ? 'strong' : null);
   const briefPart = typeof t.brief_part === 'string' && t.brief_part.trim() ? t.brief_part.trim() : null;
   return {
     organ: typeof t.agent === 'string' && t.agent ? t.agent : null,
@@ -422,7 +423,7 @@ export function createCheckpointExecutor(deps = {}) {
       memory_context: envelope.memory_context || null,
       // Checkpoint tasks are execution work: the memory organ gets its memory tools only with this.
       _exec: true,
-      ...(t.tier === 'fast' ? { _tier: 'fast' } : {}),
+      ...(t.tier === 'fast' || t.tier === 'strong' ? { _tier: t.tier } : {}),
     };
   }
 
@@ -492,10 +493,11 @@ export function createCheckpointExecutor(deps = {}) {
     let result = first.result;
 
     // One retry for a required task. An optional task's failure is reported, not retried.
-    // A task that ran on the fast tier escalates to the strong tier on retry so capability is never
-    // sacrificed for latency.
+    // A task that ran on the fast tier (explicitly or on a fast-default temporal organ) escalates
+    // to the strong tier on retry so capability is never sacrificed for latency.
     if (!result.success && !t.optional) {
-      const escalated = payload._tier === 'fast';
+      const escalated = payload._tier === 'fast'
+        || ((t.organ === 'temporal-memory' || t.organ === 'temporal-research') && payload._tier !== 'strong');
       if (escalated) log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: escalating retry from fast tier to strong tier`);
       log('WARN', `[checkpoint-executor] CP${cpNum} Task ${taskNum} failed (${t.organ}): ${result.error}. Retrying`);
       checked = applyMotorCheck(await dispatch(t.organ, {
@@ -751,7 +753,7 @@ export function createCheckpointExecutor(deps = {}) {
   }
 
   async function commitCheckpoint(envelope, cpEnv, cpNum) {
-    if (!artifacts || typeof artifacts.commitAndSync !== 'function' || !envelope.project_id) return;
+    if (!artifacts || typeof artifacts.commitAndSync !== 'function' || !envelope.project_id || isMemoryScoped(envelope)) return;
     try {
       const d = new Date(clock());
       envelope.context = envelope.context || {};

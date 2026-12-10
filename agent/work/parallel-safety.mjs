@@ -73,6 +73,37 @@ export function extractMentionedPaths(text) {
   return [...found];
 }
 
+// Explicit negative prohibition clauses that forbid mutations rather than requesting them
+// (e.g. "without modifying external systems", "do not send emails", "zero posts sent").
+const NEGATION_CLAUSE_BOUNDARY = "(?:(?!(?:[,.;\\n)—]|\\b(?:but|instead|unless|otherwise|then)\\b))[\\s\\S])*";
+const NEGATED_PROHIBITION_PATTERNS = [
+  new RegExp(
+    `\\b(?:without|never)\\s+(?:ever\\s+)?(?:[a-z-]+\\s+){0,2}?(?:deploying|redeploying|publishing|deleting|removing|destroying|purging|terminating|wiping|committing|pushing|merging|rebasing|installing|restarting|stopping|starting|reloading|sending|posting|creating|uploading|provisioning|migrating|applying|editing|modifying|patching|overwriting|refactoring|renaming|rewriting|mutating|updating|altering|changing|touching|disturbing|forwarding)\\b${NEGATION_CLAUSE_BOUNDARY}`,
+    'gi',
+  ),
+  new RegExp(
+    `\\b(?:do\\s+not|don't|must\\s+not|shall\\s+not|never)\\s+(?:ever\\s+)?(?:deploy|redeploy|publish|rollback|delete|remove|destroy|purge|terminate|wipe|git\\s+\\w+|npm\\s+\\w+|yarn\\s+\\w+|pip\\s+install|apt(?:-get)?\\s+install|systemctl\\s+\\w+|docker\\s+\\w+|send|post|create|upload|provision|migrate|apply|edit|modify|patch|overwrite|refactor|rename|rewrite|mutate|update|alter|change|forward)\\b${NEGATION_CLAUSE_BOUNDARY}`,
+    'gi',
+  ),
+  /\b(?:zero|no)\s+(?:unapproved\s+|external\s+|outbound\s+|per-ticket\s+|state\s+|system\s+)*(?:emails?|messages?|replies|notifications?|posts?|drafts?|changes?|mutations?|modifications?|updates?|edits?|deletions?|writes?)\b(?:\s+(?:were\s+|are\s+|be\s+)?(?:sent|posted|created|made|performed|executed|applied|allowed|permitted))?/gi,
+];
+
+/**
+ * Strips explicit negated prohibition phrases (e.g. "without modifying", "do not send an email")
+ * before mutating-verb screening so read-only safety instructions do not false-positive as
+ * mutations while positive or conditional mutating verbs still match. Pure.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripNegatedProhibitions(text) {
+  let out = typeof text === 'string' ? text : '';
+  for (const re of NEGATED_PROHIBITION_PATTERNS) {
+    out = out.replace(re, ' ');
+  }
+  return out;
+}
+
 /**
  * Returns the matched mutating verb phrase if task prose indicates a state-changing operation, or
  * null when the prose looks read-only.
@@ -81,7 +112,7 @@ export function extractMentionedPaths(text) {
  * @returns {string|null}
  */
 export function detectMutatingTaskText(text) {
-  const s = typeof text === 'string' ? text : '';
+  const s = stripNegatedProhibitions(text);
   for (const re of MUTATING_VERB_PATTERNS) {
     const m = s.match(re);
     if (m) return m[0];

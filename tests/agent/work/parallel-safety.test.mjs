@@ -11,6 +11,7 @@ import {
   isTaskParallelSafe,
   normalizePath,
   partitionTaskBatches,
+  stripNegatedProhibitions,
 } from '../../../agent/work/parallel-safety.mjs';
 
 const VALID = ['motor', 'temporal-research', 'temporal-memory'];
@@ -38,6 +39,15 @@ describe('path and text helpers', () => {
     assert.ok(detectMutatingTaskText('Delete stale records from Firestore'));
     assert.equal(detectMutatingTaskText('Inspect Firestore tickets and list all routing rules in Gmail'), null);
     assert.equal(detectMutatingTaskText('Audit Drive runbooks and summarize support SLA policies'), null);
+    assert.equal(
+      detectMutatingTaskText('Audit open tickets without modifying Firestore, do not send emails, zero posts to Chat'),
+      null,
+    );
+    assert.equal(
+      detectMutatingTaskText('Inspect queue without modifying Firestore, then create a draft reply'),
+      'create a draft',
+    );
+    assert.match(stripNegatedProhibitions('Read inbox without sending emails or creating drafts'), /^\s*Read inbox\s*$/);
   });
 });
 
@@ -153,6 +163,13 @@ describe('isCheckpointReadOnly', () => {
     assert.equal(
       isCheckpointReadOnly([{ agent: 'motor', task: 'Deploy the service', brief_part: 'p1' }], [{ id: 'p1', risk: 'none' }]),
       false,
+    );
+    assert.equal(
+      isCheckpointReadOnly(
+        [{ agent: 'motor', task: 'Audit open tickets without modifying Firestore or sending emails', brief_part: 'p1' }],
+        [{ id: 'p1', risk: 'none' }],
+      ),
+      true,
     );
   });
 });

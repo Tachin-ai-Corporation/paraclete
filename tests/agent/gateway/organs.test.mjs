@@ -46,6 +46,7 @@ describe('model resolution', () => {
   it('the registry resolves the same models and exposes them', () => {
     const organs = createOrganRegistry({ models });
     assert.equal(organs.get('cerebellum').model, models.strong);
+    assert.equal(organs.get('temporal-memory').strongModel, models.strong);
     assert.equal(organs.get('temporal-research').fallbackModel, models.fallback);
     assert.deepEqual(organs.models, models);
   });

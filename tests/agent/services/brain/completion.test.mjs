@@ -203,3 +203,28 @@ test('a mission that only shared files, with no project, still attaches them; a 
   assert.deepEqual((await store.read('w-2')).context.attachments_export, [{ name: 'a.md', size: 1, gcsPath: 'files/out/w-2/a.md' }]);
   assert.ok(logs.some((l) => /WARN outgoing files of w-2 could not be listed/.test(l)));
 });
+
+test('a memory-scoped mission skips project mission records, artifact publishing, and project context updates', async () => {
+  const published = [];
+  const artifacts = {
+    publish: async (e) => { published.push(e.id); return { kind: 'artifact_manifest', repo: 'general', branch: 'main', commit: 'abc', files: [] }; },
+    cleanupWorkspace: async () => {},
+  };
+  const { store, calls, completion, missionsRoot } = setup({ artifacts });
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(missionsRoot, 'w-mem'), { recursive: true });
+  const env = mission({
+    id: 'w-mem',
+    project_id: 'general',
+    parent_id: 'w-resp',
+    source_meta: { responsibility_id: 'r-memory-consolidation', effect_scope: 'memory' },
+  });
+  await store.save(env);
+  await completion.completeEnvelope(env, { status: 'complete', output: 'Consolidated memory.' });
+  const saved = await store.read('w-mem');
+  assert.deepEqual(published, [], 'memory mission never publishes artifacts to general repo');
+  assert.deepEqual(calls.completions, [], 'memory mission never triggers project completion');
+  assert.deepEqual(calls.promotions, [], 'memory mission never suggests project context promotions');
+  assert.doesNotMatch(saved.output, /📎 Artifacts:/);
+  assert.equal(existsSync(join(missionsRoot, 'w-mem', 'missions', 'output.md')), false);
+});

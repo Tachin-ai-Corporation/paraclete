@@ -50,7 +50,7 @@ describe('workspace-chat provider', () => {
   it('paginates spaces and messages using CHAT_READ scopes', async () => {
     const fetch = fakeFetch([
       ['v1/spaces/AAQA1/messages', (url) => (url.includes('pageToken=p2')
-        ? { messages: [{ name: 'spaces/AAQA1/messages/m2', thread: { name: 'spaces/AAQA1/threads/t1' }, threadReply: true, sender: { name: 'users/2', displayName: 'Pat' }, createTime: '2026-12-04T16:05:00Z', text: 'Second' }] }
+        ? { messages: [{ name: 'spaces/AAQA1/messages/m2', thread: { name: 'spaces/AAQA1/threads/t1' }, threadReply: true, sender: { name: 'users/2', displayName: 'Pat' }, createTime: '2026-12-04T16:05:00Z', text: 'Second', formattedText: '*Second*' }] }
         : { messages: [{ name: 'spaces/AAQA1/messages/m1', thread: { name: 'spaces/AAQA1/threads/t1' }, threadReply: false, sender: { name: 'users/1', displayName: 'Sam' }, createTime: '2026-12-04T16:00:00Z', text: 'First' }], nextPageToken: 'p2' })],
       ['v1/spaces/AAQA1', { name: 'spaces/AAQA1', displayName: 'Support', spaceType: 'SPACE', lastActiveTime: '2026-12-04T16:05:00Z' }],
       ['v1/spaces', { spaces: [{ name: 'spaces/AAQA1', displayName: 'Support', spaceType: 'SPACE' }] }],
@@ -67,6 +67,8 @@ describe('workspace-chat provider', () => {
     const msgs = await chat.listMessages({ space: 'AAQA1', since: '2026-12-04T15:00:00Z', includeDeleted: true, limit: 10 });
     assert.equal(msgs.messages.length, 2);
     assert.equal(msgs.messages[0].text, 'First');
+    assert.equal(msgs.messages[0].formattedText, undefined);
+    assert.equal(msgs.messages[1].formattedText, '*Second*');
     assert.equal(msgs.messages[1].threadReply, true);
     const msgCalls = fetch.seen.filter((s) => s.url.includes('/messages'));
     assert.equal(msgCalls.length, 2);

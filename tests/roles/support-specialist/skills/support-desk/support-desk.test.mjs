@@ -1,6 +1,9 @@
 // Tests for roles/support-specialist/skills/support-desk/ CLI commands.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as deskTickets from '../../../../../roles/support-specialist/skills/support-desk/desk-tickets.mjs';
 import * as deskTriage from '../../../../../roles/support-specialist/skills/support-desk/desk-triage.mjs';
 import * as deskDraft from '../../../../../roles/support-specialist/skills/support-desk/desk-draft.mjs';
@@ -103,5 +106,114 @@ describe('support-desk skill CLIs', () => {
     assert.equal(ops.some(([k, id, b]) => k === 'sendReply' && id === 'TKT-1001' && b.useDraft === true && b.nextStatus === 'resolved'), true);
     assert.equal(ops.some(([k, b]) => k === 'syncPolicyDoc' && b.title === 'Support Policy'), true);
     assert.equal(ops.some(([k, id]) => k === 'getTicketInteractions' && id === 'TKT-1001'), true);
+  });
+
+  test('desk-tickets snapshot combines policies, active/aging tickets, and optional Gmail sync deltas', async () => {
+    const nowMs = Date.parse('2026-12-10T15:00:00Z');
+    const dir = mkdtempSync(join(tmpdir(), 'desk-snap-'));
+    try {
+      const ledgerFile = join(dir, 'ledger.json');
+      const client = {
+        listPolicies: async () => ({ policies: [{ id: 'pol_ai_hitl', name: 'HITL', enabled: true }, { id: 'pol_off', name: 'Off', enabled: false }] }),
+        listTickets: async ({ status } = {}) => {
+          if (status === 'new,open,needs_review,reopened,escalated') {
+            return { counts: { active: 1, waiting_on_customer: 1 }, tickets: [] };
+          }
+          if (status === 'waiting_on_customer') {
+            return {
+              tickets: [{
+                id: 'tkt_wait1',
+                ticketNumber: 'TKT-1025',
+                status: 'waiting_on_customer',
+                priority: 'medium',
+                lastActionAt: '2026-12-08T14:00:00Z',
+              }],
+            };
+          }
+          return {
+            counts: { all: 10 },
+            tickets: [{ id: 'tkt_wait1', gmailThreadId: 'thr_synced' }],
+          };
+        },
+      };
+      const gmail = {
+        account: 'agent@example.com',
+        listSendAs: async () => ({ aliases: [{ sendAsEmail: 'support@example.com', isPrimary: false }] }),
+        listThreads: async () => ({
+          capped: false,
+          threads: [
+            {
+              id: 'thr_synced',
+              messages: [{ id: 'm1', from: 'cust@example.org', subject: 'Synced ticket', date: '2026-12-10T10:00:00Z', internalDate: Date.parse('2026-12-10T10:00:00Z'), labelIds: ['INBOX'] }],
+            },
+            {
+              id: 'thr_unsynced',
+              messages: [{ id: 'm2', from: 'newcust@example.org', subject: 'Missed sync inquiry', date: '2026-12-10T12:00:00Z', internalDate: Date.parse('2026-12-10T12:00:00Z'), labelIds: ['INBOX'] }],
+            },
+          ],
+        }),
+      };
+
+      const res = await capture((stdout, stderr) => deskTickets.main([
+        'snapshot', '--intake', 'support@example.com', '--days', '2', '--waiting-hours', '24', '--json',
+      ], { stdout, stderr, client, gmail, ledgerFile, now: () => nowMs }));
+
+      assert.equal(res.code, 0, res.err);
+      const out = JSON.parse(res.out);
+      assert.equal(out.policiesCount, 1);
+      assert.equal(out.agingWaitingTickets.length, 1);
+      assert.equal(out.agingWaitingTickets[0].ticketNumber, 'TKT-1025');
+      assert.equal(out.inboxCheck.scannedThreads, 2);
+      assert.deepEqual(out.inboxCheck.unsyncedExternalThreads.map((t) => t.threadId), ['thr_unsynced']);
+      assert.equal(out.quietQueue, false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('desk-draft records proposedBody in support-ledger and desk-audit edits surfaces human draft diffs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'desk-edits-'));
+    try {
+      const ledgerFile = join(dir, 'ledger.json');
+      const nowMs = Date.parse('2026-12-10T15:00:00Z');
+      const client = {
+        saveDraft: async () => ({ ok: true, gmailMessageId: 'gm_in_1', draft: { revision: 1 } }),
+        getAuditStats: async () => ({ hitl: { approvedAsIs: 1, editedBeforeSend: 2, unmodifiedAcceptanceRate: 0.33 } }),
+        queryAuditEvents: async () => ({
+          events: [{
+            action: 'human.draft_edited',
+            ticketId: 'tkt_gm_in_1',
+            ticketNumber: 'TKT-1030',
+            gmailMessageId: 'gm_out_1',
+            timestamp: '2026-12-09T18:00:00Z',
+            actor: { email: 'staff@example.com' },
+            diff: { initialDraftLength: 36, sentLength: 18 },
+          }],
+        }),
+        getTicketInteractions: async () => ({
+          messages: [
+            { kind: 'inbound_email', gmailMessageId: 'gm_in_1', textBody: 'Need help logging in.' },
+            { kind: 'outbound_email', gmailMessageId: 'gm_out_1', textBody: 'Please reset here.' },
+          ],
+        }),
+      };
+
+      const draftRes = await capture((stdout, stderr) => deskDraft.main([
+        'TKT-1030', '--from', 'support@example.com', '--body', 'Please click Reset Password on the page.', '--json',
+      ], { stdout, stderr, client, ledgerFile, now: () => nowMs }));
+      assert.equal(draftRes.code, 0, draftRes.err);
+
+      const editsRes = await capture((stdout, stderr) => deskAudit.main([
+        'edits', '--days', '7', '--json',
+      ], { stdout, stderr, client, ledgerFile, now: () => nowMs }));
+      assert.equal(editsRes.code, 0, editsRes.err);
+      const summary = JSON.parse(editsRes.out);
+      assert.equal(summary.editedCount, 1);
+      assert.equal(summary.medianLengthDeltaPct, -50);
+      assert.equal(summary.edits[0].proposedBody, 'Please click Reset Password on the page.');
+      assert.equal(summary.edits[0].sentBody, 'Please reset here.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

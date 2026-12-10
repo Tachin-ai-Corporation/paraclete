@@ -57,7 +57,7 @@ test('an escalation is recognized, and a packet is not one', () => {
   assert.equal(parseEscalation('Here is the packet'), null);
 });
 
-test('working memory grows a line at a time, up to its hard cap, and is created when missing', () => {
+test('working memory grows a line at a time, up to its hard cap, and prefixes a newline if missing', () => {
   const { wm, f } = files(null, 60);
   assert.equal(existsSync(wm), false);
   assert.equal(f.append('- one line\n'), true);
@@ -65,6 +65,11 @@ test('working memory grows a line at a time, up to its hard cap, and is created 
   assert.equal(f.append(`- ${'x'.repeat(80)}\n`), false, 'past the cap the line waits for the consolidation');
   assert.equal(f.workingMemory(), '- one line\n');
   assert.equal(f.deepTruths(), '');
+
+  const noTrailing = files(null, 200);
+  noTrailing.f.append('- existing line without newline');
+  noTrailing.f.append('- [2026-10-17] M: task -> done\n');
+  assert.equal(noTrailing.f.workingMemory(), '- existing line without newline\n- [2026-10-17] M: task -> done\n');
 });
 
 test('recall hands the memory organ every layer between the markers, known resources first', async () => {
@@ -83,6 +88,11 @@ test('recall hands the memory organ every layer between the markers, known resou
   assert.ok(data.indexOf('## Known Resources') < data.indexOf('## Working Memory'), 'known resources lead');
   for (const s of ['1BriefDoc0000000000', '1QrTlyRpts000000000', 'The quarterly report', 'finance template', 'Q2 quarterly report']) assert.ok(data.includes(s), s);
   assert.match(instruction, /recall_escalate/);
+  // Give the best-effort recallCount/lastRecalledAt patch a tick to settle and check Firestore.
+  await new Promise((res) => setTimeout(res, 25));
+  const cm1 = await db.read(`${COLLECTIONS.coreMemory}/cm-1`);
+  assert.equal(cm1.recallCount, 1);
+  assert.equal(cm1.lastRecalledAt, '2026-10-17T12:00:00Z');
 });
 
 test('an escalation gets one deeper, construct-only pass; an escalation is never handed on as a packet', async () => {

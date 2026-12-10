@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { createSupportDeskClient } from '../../../../agent/providers/support-desk.mjs';
+import { ledgerPath, upsertEntry } from '../support-triage/support-ledger.mjs';
 
 export const USAGE = 'Usage: desk-draft <ticket-id> [--from <addr>] [--to <addr>] [--cc <addr>] (--body "<text>" | --stdin) [--rationale "<why>"] [--url <https://...>] [--json]';
 
@@ -87,6 +88,22 @@ export async function main(argv, deps = {}) {
       ...(args.cc ? { cc: args.cc } : {}),
       ...(args.rationale ? { rationale: args.rationale } : {}),
     });
+    const lFile = deps.ledgerFile || (runtime ? ledgerPath(runtime) : null);
+    if (lFile) {
+      const ledgerKey = String(data?.gmailMessageId || data?.ticket?.gmailThreadId || args.id).replace(/^tkt_/, '').trim();
+      if (/^[A-Za-z0-9_-]+$/.test(ledgerKey)) {
+        try {
+          upsertEntry(lFile, ledgerKey, {
+            ticketId: args.id,
+            proposedBody: body,
+            ...(args.from ? { proposedFrom: args.from } : {}),
+            proposedAt: new Date((deps.now || Date.now)()).toISOString(),
+          });
+        } catch {
+          // Best-effort only: draft already saved in Support Desk.
+        }
+      }
+    }
     if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
     stdout.write(`Saved draft on ${args.id} (revision ${data?.draft?.revision || 1}).\n`);
     return 0;

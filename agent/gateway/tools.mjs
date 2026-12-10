@@ -673,7 +673,8 @@ function memoryTools({ memory, binDir, limits, cap, childEnv, execFailure, logge
         logger('WARN', `writeMemoryFile ✗ refused → ${path}`);
         return { error: `REFUSED (memory boundary): '${path}' is not a memory file. Memory writes only ${memory.files.join(', ')}.` };
       }
-      const text = typeof content === 'string' ? content : String(content ?? '');
+      const raw = typeof content === 'string' ? content : String(content ?? '');
+      const text = raw.length > 0 && !raw.endsWith('\n') ? `${raw}\n` : raw;
       const isWorkingMemory = basename(target) === workingMemoryFile;
       if (isWorkingMemory && text.length > hardCapChars) {
         return { error: `REFUSED: ${workingMemoryFile} would be ${text.length} chars (hard cap ${hardCapChars}; target < ${targetChars}). Prune further: working memory is loaded into every cortex prompt.` };

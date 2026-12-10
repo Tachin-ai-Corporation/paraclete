@@ -65,10 +65,10 @@ what you keep by value so that recall later surfaces the best of it first.
 3. **Read recent work.** When your instruction carries the last week's missions, use them: completed
    missions carry verified outcomes worth promoting, and failed ones carry lessons.
 4. **Read recent Core Memory.** `core-memory-read --since 30d --limit 20`.
-5. **Read the whole archive.** `core-memory-read --category <category> --limit 50` for each category,
-   then `core-memory-read --limit 100` with no category, to catch entries filed under any other name.
-   An empty read is almost always a filter that matched nothing; never conclude memory is empty until
-   an unfiltered read says so.
+5. **Read the whole archive.** `core-memory-read --limit 200` (with no category filter) surveys every
+   active entry across all categories in one call. Only filter with `--category <category> --limit 50`
+   if the output warns the search limit was reached. An empty read is almost always a filter that matched
+   nothing; never conclude memory is empty until an unfiltered read says so.
 6. **Promote and reconcile resources** (the name-to-id table). Missions record outside identifiers
    (Drive folders, documents, Chat spaces) as they resolve them. Promote the durable ones so the next
    mission never searches for them again:

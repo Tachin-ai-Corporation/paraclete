@@ -369,8 +369,23 @@ export async function verifyMilestone(p) {
         '## Evidence',
         evidence,
       ].join('\n');
-      const attack = await ask('attack', attackPrompt);
-      const attackVerdict = readVerdict(attack.output);
+      let attack = await ask('attack', attackPrompt);
+      let attackVerdict = readVerdict(attack.output);
+      if (!attackVerdict) {
+        log('WARN', `[checkpoint-verify] ${tag}: adversarial pass returned no verdict (${diag(attack, attackPrompt)}); retrying concisely`);
+        const conciseAttackPrompt = [
+          `You already judged this checkpoint a PASS (stakes: ${stakes}${loadBearing ? ', load-bearing' : ''}).`,
+          'Run the three adversarial attacks concisely — one short sentence per attack — and call report_fail (if any attack lands) or report_pass IMMEDIATELY so your output budget does not expire before the verdict tool call.',
+          '',
+          '## Acceptance Criteria',
+          smartTruncate(critText, 2000),
+          '',
+          '## Evidence',
+          smartTruncate(evidence, Math.min(evidence.length, 24000)),
+        ].join('\n');
+        attack = await ask('attack-retry', conciseAttackPrompt);
+        attackVerdict = readVerdict(attack.output);
+      }
       if (attackVerdict === 'FAIL' && !isMissingEvidenceFail(extractFailSummary(attack.output))) {
         log('WARN', `[checkpoint-verify] ${tag}: the adversarial pass overturned the PASS; an attack landed`);
         answer = attack;
