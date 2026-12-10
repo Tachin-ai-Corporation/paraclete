@@ -1,0 +1,15 @@
+{
+  "id": "p-kb-agent-engagement",
+  "name": "Peer Agent Knowledge Check-in and Collection",
+  "description": "Engaging connected sibling Paraclete agents periodically or on topic gaps, collecting any updates or documents they serve back, screening them, and staging 1-click curation review cards.",
+  "narrative": "Split peer engagement into two checkpoints. Checkpoint 1 (Check Due Feeders & Collect Replies): Run `kb-desk-engage collect --json` to gather any thread replies on open spoke wakeups, then run `kb-desk-engage due --json` to see which connected agents are due for a check-in or which category gaps need input. Checkpoint 2 (Dispatch Check-ins & Curate Served Contributions): Send targeted or due check-ins via `kb-desk-engage send --due-only --json` (or `--feeder-id <id>` with `--topic`), then inspect any served `kb_submissions` (`originApp=agent_engagement`), verify PII and quotes, and stage 1-click `publish_pulse_update` or `publish_new_source` review cards via `kb-desk-stage create`.",
+  "intent_keywords": [
+    "engage connected agents",
+    "peer agent check-in",
+    "ask agents for updates",
+    "collect agent updates",
+    "knowledge check-in"
+  ],
+  "status": "active",
+  "version": 1
+}

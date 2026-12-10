@@ -91,8 +91,16 @@ describe('knowledge-desk provider client', () => {
     await client.getCategories();
     await client.listPulse({ category: 'product', days: 7 });
     await client.ingestFeederItem({ title: 'Release Note', category: 'product', knowledgeLayer: 'pulse', content: 'v2 launched.' });
+    await client.listEngagements({ status: 'open' });
+    await client.createEngagement({ engageAll: true });
+    await client.respondEngagement('eng_1', { nothingNew: true });
+    await client.collectEngagements();
     assert.ok(calls.some((c) => /\/api\/v1\/categories$/.test(c.url)));
     assert.ok(calls.some((c) => /\/api\/v1\/pulse\?category=product&days=7$/.test(c.url)));
     assert.ok(calls.some((c) => c.method === 'POST' && /\/api\/v1\/feeders\/ingest$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'GET' && /\/api\/v1\/engagements\?status=open$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'POST' && /\/api\/v1\/engagements$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'POST' && /\/api\/v1\/engagements\/eng_1\/respond$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'POST' && /\/api\/v1\/engagements\/collect$/.test(c.url)));
   });
 });

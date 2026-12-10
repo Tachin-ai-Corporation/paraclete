@@ -18,7 +18,7 @@ import {
   upsertCompanySource,
 } from '../../agent/work/company-knowledge.mjs';
 
-export const USAGE = 'Usage: kb-submit --title "<title>" (--text "<text>" | --file <path> | --question "<q>" --answer "<a>") [--category <category>] [--layer <core|pulse>] [--fallback "<text>"] [--url <https://...>] [--json]';
+export const USAGE = 'Usage: kb-submit --title "<title>" (--text "<text>" | --file <path> | --drive <url-or-id> | --question "<q>" --answer "<a>") [--category <category>] [--layer <core|pulse>] [--fallback "<text>"] [--rationale "<text>"] [--engagement-id <id>] [--url <https://...>] [--json]';
 
 export function parseArgs(argv) {
   let parsed;
@@ -30,9 +30,12 @@ export function parseArgs(argv) {
         title: { type: 'string' },
         text: { type: 'string' },
         file: { type: 'string' },
+        drive: { type: 'string' },
         question: { type: 'string' },
         answer: { type: 'string' },
         fallback: { type: 'string' },
+        rationale: { type: 'string' },
+        'engagement-id': { type: 'string' },
         category: { type: 'string' },
         layer: { type: 'string' },
         url: { type: 'string' },
@@ -46,10 +49,10 @@ export function parseArgs(argv) {
   const v = parsed.values;
   if (v.help) return { help: true };
   const isQa = Boolean(v.question && v.answer);
-  if (!isQa && !v.text && !v.file) {
-    return { error: 'provide --text, --file, or (--question and --answer)' };
+  if (!isQa && !v.text && !v.file && !v.drive) {
+    return { error: 'provide --text, --file, --drive, or (--question and --answer)' };
   }
-  const title = (v.title || v.question || (v.file ? basename(v.file) : '')).trim();
+  const title = (v.title || v.question || (v.file ? basename(v.file) : (v.drive || ''))).trim();
   if (!title) return { error: '--title is required' };
   const layer = v.layer ? normalizeLayer(v.layer, '') : '';
   if (v.layer && !layer) return { error: '--layer must be core or pulse' };
@@ -57,11 +60,14 @@ export function parseArgs(argv) {
     title,
     text: v.text || '',
     file: v.file || '',
+    drive: v.drive || '',
     question: v.question || '',
     answer: v.answer || '',
     fallback: v.fallback || '',
+    rationale: v.rationale || '',
+    engagementId: v['engagement-id'] || '',
     category: v.category ? normalizeCategory(v.category, 'general') : '',
-    layer: layer || (isQa ? 'core' : 'pulse'),
+    layer: layer || (isQa || v.drive ? 'core' : 'pulse'),
     url: v.url || '',
     json: v.json === true,
   };
@@ -103,12 +109,25 @@ export async function main(argv, deps = {}) {
 
     if (hubConfig) {
       const client = deps.client || createKnowledgeDeskClient({ runtime, url: hubConfig.apiUrl, fetch: deps.fetch, getIdToken: deps.getIdToken });
+      let filePayload = {};
+      if (args.file && typeof deps.readFile !== 'function') {
+        try {
+          const rawBuf = readFileSync(resolve(args.file));
+          filePayload = { filename: basename(args.file), contentBase64: rawBuf.toString('base64') };
+        } catch {
+          filePayload = {};
+        }
+      }
       const res = await client.ingestFeederItem({
         title: args.title,
         content: content || args.answer,
         category,
         knowledgeLayer: args.layer,
         originAgent,
+        ...(args.drive ? { driveUrl: args.drive } : {}),
+        ...(args.rationale ? { rationale: args.rationale } : {}),
+        ...(args.engagementId ? { engagementId: args.engagementId } : {}),
+        ...filePayload,
         ...(args.question && args.answer ? {
           kind: 'precedent_candidate',
           question: args.question,

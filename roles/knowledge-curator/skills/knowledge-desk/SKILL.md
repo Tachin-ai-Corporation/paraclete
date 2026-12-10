@@ -20,4 +20,9 @@ OIDC-authenticated operations against the optional `paraclete-knowledge-desk` ad
 - `kb-desk-chase list [--status <pending_reply|confirmed_current|updated_doc|archived>] [--source-id <id>] [--limit <n>] [--url <https://...>] [--json]`
 - `kb-desk-chase upsert --source-id <id> --owner-email <email> [--source-title "<title>"] [--channel <gmail|gchat|copilot>] [--thread-id <id>] [--status <pending_reply|confirmed_current|updated_doc|archived>] [--note "<text>"] [--chase-id <id>] [--url <https://...>] [--json]`
 
+- `kb-desk-engage list [--status <open|responded|nothing_new|closed>] [--feeder-id <id>] [--limit <n>] [--url <https://...>] [--json]`
+- `kb-desk-engage due [--url <https://...>] [--json]`
+- `kb-desk-engage send [--feeder-id <id>] [--project-id <id>] [--engage-all] [--due-only] [--topic "<title>"] [--prompt "<text>"] [--url <https://...>] [--json]`
+- `kb-desk-engage collect [--url <https://...>] [--json]`
+
 - `kb-desk-audit verify [--day <YYYY-MM-DD>] [--url <https://...>] [--json]`

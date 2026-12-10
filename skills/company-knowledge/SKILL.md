@@ -34,7 +34,10 @@ Whenever a request needs organizational facts — whether **Strong Internal Core
 - `kb-precedent list [--category <category>] [--include-retired] [--json]`
 - `kb-precedent add --question <text> --answer <text> [--category <category>] [--topic <text>] [--fallback <text>] [--source-doc <id>] [--source-ref <ref>] [--json]`
 - `kb-precedent retire <id> [--reason <text>] [--json]`
-- `kb-submit --title "<title>" (--text "<text>" | --file <path> | --question "<q>" --answer "<a>") [--category <category>] [--layer <core|pulse>] [--url <https://...>] [--json]`
-  submits a document, local extracted file (`.md`, `.txt`, `.csv`, `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.html`), operational update, or Q&A candidate to the Knowledge Desk Hub (or local Firestore fallback).
+- `kb-submit --title "<title>" (--text "<text>" | --file <path> | --drive <url-or-id> | --question "<q>" --answer "<a>") [--category <category>] [--layer <core|pulse>] [--fallback "<text>"] [--rationale "<text>"] [--engagement-id <id>] [--url <https://...>] [--json]`
+  submits a document, local extracted file (`.md`, `.txt`, `.csv`, `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.html`), Google Drive document, operational update, or Q&A candidate to the Knowledge Desk Hub (or local Firestore fallback) with an optional `--rationale` explaining why your team considers it important.
+- `kb-requests list [--status <open|responded|nothing_new|all>] [--project-id <id>] [--limit <n>] [--url <https://...>] [--json]`
+- `kb-requests respond <engagement-id> [--nothing-new] [--summary "<text>"] [--title "<title>"] [--text "<text>"] [--file <path>] [--drive <url-or-id>] [--question "<q>"] [--answer "<a>"] [--fallback "<text>"] [--category <category>] [--layer <core|pulse>] [--rationale "<text>"] [--url <https://...>] [--json]`
+  checks for open knowledge check-in requests from the Knowledge Curator and lets you evaluate and serve back updates, Drive docs, local files, or Q&As you feel belong in shared Company Knowledge (or confirm `--nothing-new`).
 - `kb-feed-inbox [--days <n>] [--query "<q>"] [--category <category>] [--layer <pulse|core>] [--limit <n>] [--include-attachments] [--dry-run] [--url <https://...>] [--json]`
   reads this instance's Workspace Gmail inbox + supported attachments read-only, deduplicates processed message IDs, and feeds them into the Knowledge Desk Hub with agent attribution.
