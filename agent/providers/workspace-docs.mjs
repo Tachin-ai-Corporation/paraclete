@@ -50,10 +50,10 @@ function markRun(text, style = {}) {
   return `${m[1]}${core}${m[3]}`;
 }
 
-/** One paragraph's text: Markdown marks in md, the exact characters in text. */
-function paragraphText(paragraph, markdown) {
+/** Text of a slice of paragraph elements: Markdown marks in md, exact characters in text. */
+function elementsText(elements, markdown) {
   let s = '';
-  for (const el of paragraph?.elements || []) {
+  for (const el of elements || []) {
     if (el.textRun) {
       const content = String(el.textRun.content ?? '').replace(/\n$/, '');
       s += markdown ? markRun(content, el.textRun.textStyle) : content;
@@ -66,11 +66,14 @@ function paragraphText(paragraph, markdown) {
       s += markdown ? '[image]' : '';
     } else if (el.footnoteReference) {
       s += markdown ? `[^${el.footnoteReference.footnoteNumber || ''}]` : '';
-    } else if (el.horizontalRule && markdown) {
-      s += '---';
     }
   }
   return s.replace(/\n$/, '');
+}
+
+/** One paragraph's text: Markdown marks in md, the exact characters in text. */
+function paragraphText(paragraph, markdown) {
+  return elementsText(paragraph?.elements, markdown);
 }
 
 /** The heading level a paragraph style names: TITLE 0, HEADING_n n, anything else null. */
@@ -81,27 +84,42 @@ export function headingLevel(paragraph) {
   return m ? Number(m[1]) : null;
 }
 
+/** Formats one Markdown paragraph text block according to its bullet, heading, or subtitle style. */
+function styleParagraphBlock(text, p, lists) {
+  const level = headingLevel(p);
+  if (p.bullet) {
+    const nesting = p.bullet.nestingLevel || 0;
+    const glyph = lists?.[p.bullet.listId]?.listProperties?.nestingLevels?.[nesting]?.glyphType;
+    return { text: `${'  '.repeat(nesting)}${ORDERED_GLYPHS.has(glyph) ? '1.' : '-'} ${text.trim()}`, list: true };
+  }
+  if (level !== null) return { text: `${'#'.repeat(Math.max(level, 1))} ${text.trim()}`, list: false };
+  if (p.paragraphStyle?.namedStyleType === 'SUBTITLE') return { text: `*${text.trim()}*`, list: false };
+  return { text, list: false };
+}
+
 /** Renders structural elements into blocks: `{ text, list }` (list items join without blank lines). */
 function renderContent(content, lists, markdown) {
   const blocks = [];
   for (const el of content || []) {
     if (el.paragraph) {
       const p = el.paragraph;
-      const text = paragraphText(p, markdown);
-      if (!markdown) { blocks.push({ text, list: true }); continue; }
-      if (!text.trim()) continue;
-      const level = headingLevel(p);
-      if (p.bullet) {
-        const nesting = p.bullet.nestingLevel || 0;
-        const glyph = lists?.[p.bullet.listId]?.listProperties?.nestingLevels?.[nesting]?.glyphType;
-        blocks.push({ text: `${'  '.repeat(nesting)}${ORDERED_GLYPHS.has(glyph) ? '1.' : '-'} ${text.trim()}`, list: true });
-      } else if (level !== null) {
-        blocks.push({ text: `${'#'.repeat(Math.max(level, 1))} ${text.trim()}`, list: false });
-      } else if (p.paragraphStyle?.namedStyleType === 'SUBTITLE') {
-        blocks.push({ text: `*${text.trim()}*`, list: false });
-      } else {
-        blocks.push({ text, list: false });
+      if (!markdown) { blocks.push({ text: paragraphText(p, false), list: true }); continue; }
+      let seg = [];
+      const flushSeg = () => {
+        if (!seg.length) return;
+        const text = elementsText(seg, true);
+        seg = [];
+        if (text.trim()) blocks.push(styleParagraphBlock(text, p, lists));
+      };
+      for (const child of p.elements || []) {
+        if (child.horizontalRule) {
+          flushSeg();
+          blocks.push({ text: '---', list: false });
+        } else {
+          seg.push(child);
+        }
       }
+      flushSeg();
     } else if (el.table) {
       const rows = (el.table.tableRows || []).map((row) => (row.tableCells || []).map((cell) => renderContent(cell.content, lists, markdown)
         .map((b) => b.text).filter((t) => t.trim()).join(markdown ? '<br>' : ' ').trim()));

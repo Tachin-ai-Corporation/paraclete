@@ -214,7 +214,7 @@ export function buildBrain(runtime, deps = {}) {
         getAccessToken: runtime.getAccessToken, fetch: runtime.fetch, firestoreHost: runtime.firestoreHost, storageHost: runtime.storageHost,
       }),
       author,
-      logger: (level, ...args) => log(level, args.join(' ')),
+      logger: log,
     }),
     db,
     getProjects: () => projects.getAll(),

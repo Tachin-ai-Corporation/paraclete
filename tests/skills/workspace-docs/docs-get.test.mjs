@@ -68,6 +68,17 @@ describe('docs-get', () => {
     const path = join(runtime.paths.data.missions, 'm-7', 'missions', 'm-7', 'inbox', 'Weekly report.md');
     assert.equal(readFileSync(path, 'utf8'), '# Status\n\nAll good.\n');
     assert.match(saved.out, /^Saved .*Weekly report\.md\n"Weekly report" as Markdown \| 20 bytes/);
+
+    const outPath = join(runtime.paths.data.missions, 'm-7', 'saved-report.md');
+    const savedJson = await run(docsGet, [MINE.id, '--out', outPath, '--json'], { docs: docsFor(google()), runtime });
+    assert.equal(savedJson.code, 0, savedJson.err);
+    assert.equal(readFileSync(outPath, 'utf8'), '# Status\n\nAll good.\n');
+    assert.deepEqual(JSON.parse(savedJson.out), {
+      id: MINE.id, title: 'Weekly report', link: MINE.webViewLink, owned: true, owners: MINE.owners,
+      shared_drive: null, revision: DOC.revisionId, format: 'md', path: outPath, size: 20,
+      sha256: JSON.parse(savedJson.out).sha256, replaced: false,
+    });
+    assert.match(JSON.parse(savedJson.out).sha256, /^[0-9a-f]{64}$/);
   });
 
   test('a file that is not a Google Doc goes to drive-get', async () => {

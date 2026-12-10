@@ -83,6 +83,33 @@ describe('reading a document', () => {
     assert.equal(containsPassage('Things are  fine.\nNext', 'are fine. Next'), true);
     assert.equal(containsPassage('Things are fine.', 'are great'), false);
   });
+
+  test('horizontal rules inside or before styled headings render as standalone thematic breaks', () => {
+    const hrBody = {
+      content: [
+        { endIndex: 1, sectionBreak: {} },
+        {
+          startIndex: 1, endIndex: 3,
+          paragraph: { elements: [{ horizontalRule: {} }, { textRun: { content: '\n', textStyle: {} } }], paragraphStyle: { namedStyleType: 'HEADING_2' } },
+        },
+        {
+          startIndex: 3, endIndex: 12,
+          paragraph: {
+            elements: [{ horizontalRule: {} }, { textRun: { content: 'Sources\n', textStyle: { bold: true } } }],
+            paragraphStyle: { namedStyleType: 'HEADING_2' },
+          },
+        },
+        {
+          startIndex: 12, endIndex: 20,
+          paragraph: { elements: [{ textRun: { content: 'Details\n', textStyle: {} } }], paragraphStyle: { namedStyleType: 'NORMAL_TEXT' } },
+        },
+      ],
+    };
+    const hrDoc = { documentId: '1HrDocAbcdefghij', title: 'With Rules', body: hrBody };
+    assert.equal(renderDocument(hrDoc), '---\n\n---\n\n## **Sources**\n\nDetails\n');
+    assert.equal(renderDocument(hrDoc, { format: 'text' }), 'Sources\nDetails\n');
+    assert.equal(findSection(hrBody, 'Sources').headingText, 'Sources');
+  });
 });
 
 describe('sections', () => {
