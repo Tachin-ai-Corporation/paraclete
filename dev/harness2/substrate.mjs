@@ -133,6 +133,13 @@ export const BENCHMARK_TASK_SUITES = Object.freeze({
       expectedClauses: ['classify inbound messages', 'route standard auto-reply', 'log soc 2 threads'],
       tier: 'tier1',
     },
+    {
+      id: 'kb-01-precedent-curation',
+      role: 'knowledge-curator',
+      goal: 'Sanitize candidate departmental Q&A precedents for PII, verify verbatim source citations, and flag source-of-truth contradictions.',
+      expectedClauses: ['scrub counterparty pii', 'verify verbatim quotes', 'flag source contradictions'],
+      tier: 'tier1',
+    },
   ]),
 });
 

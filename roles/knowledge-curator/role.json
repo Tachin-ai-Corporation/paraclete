@@ -1,0 +1,12 @@
+{
+  "id": "knowledge-curator",
+  "title": "Knowledge Curator",
+  "summary": "Owns organizational Company Knowledge and Precedent curation: interacts directly with employees and subject-matter owners via Google Chat, Gmail, Dashboard, and Knowledge Desk Copilot; ingests reference documents; scrubs PII and counterparty identifiers; verifies backing quotes verbatim; detects source-to-precedent drift; and stages 1-click curation reviews.",
+  "version": 1,
+  "workspace": true,
+  "skills": ["knowledge-curation", "knowledge-desk"],
+  "_gcp_roles_comment": "None beyond the generic base set. Drive, Docs, Sheets, Gmail, Chat, and optional Knowledge Desk are reached as the agent's own Google Workspace account through domain-wide delegation or GCE metadata OIDC.",
+  "gcp_roles": [],
+  "_setup_comment": "No packages beyond the generic role's.",
+  "setup": { "apt": [], "pip": [], "npm": [] }
+}

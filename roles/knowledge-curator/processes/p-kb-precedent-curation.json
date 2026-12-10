@@ -1,0 +1,16 @@
+{
+  "id": "p-kb-precedent-curation",
+  "name": "Precedent Candidate Scrubbing and Merge Curation",
+  "description": "Reviewing candidate Q&A precedents submitted by departmental portals or email/Chat, scrubbing PII and counterparty names, checking verbatim quote grounding, detecting semantic duplicates against published precedents, and staging a 1-click publish or merge review card.",
+  "narrative": "Split precedent curation into two checkpoints. Checkpoint 1 (Checks & Duplicate Discovery): Read the candidate submission (`kb-desk-inbox get`). Run `kb-check-pii` on the proposed question, answer, and fallback position, passing any counterparty or requester terms via `--redact-term`, to produce sanitized text and `piiDiff`. Search existing published `company_precedents` and `company_sources` via `kb-search` to find semantic duplicates (such as existing retention or SLA precedents) and authoritative source documents. If supporting quotes are cited, run `kb-verify-quotes` against the authoritative source text to confirm 100% verbatim match. Checkpoint 2 (Stage 1-Click Curation Card): If a semantic duplicate exists, stage a `merge_precedent` review card referencing the target `precedentId` and `similarityScore` with 1-click `Merge into Canonical Precedent` and `Publish Separate Precedent` options; otherwise stage `publish_new_precedent` with `Approve & Publish` and `Reject`. Include `piiDiff`, `duplicateCandidates`, and `quoteVerification` on the card and leave the submission in `needs_curator_review`.",
+  "intent_keywords": [
+    "precedent candidate",
+    "curate precedent",
+    "scrub pii",
+    "duplicate precedent",
+    "merge precedent",
+    "legal desk submission"
+  ],
+  "status": "active",
+  "version": 1
+}

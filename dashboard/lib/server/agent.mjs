@@ -9,6 +9,8 @@ export const ADDONS_DOC = 'addons';
 const safeHttpsUrl = (value) => (typeof value === 'string' && /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/.*)?$/.test(value) ? value : null);
 const nonEmptyText = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
+const ADDON_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
+
 /**
  * Normalizes `config/addons` into the dashboard-safe add-on map. Pure.
  *
@@ -17,18 +19,21 @@ const nonEmptyText = (value) => (typeof value === 'string' && value.trim() ? val
  */
 export function normalizeAddons(doc) {
   const out = {};
-  const sd = doc?.support_desk;
-  if (sd && typeof sd === 'object' && sd.installed === true) {
-    const defaultUrl = safeHttpsUrl(sd.default_url);
-    const url = safeHttpsUrl(sd.url) || defaultUrl;
-    out.support_desk = {
+  if (!doc || typeof doc !== 'object') return out;
+  for (const [key, entry] of Object.entries(doc)) {
+    if (!ADDON_KEY_RE.test(key) || !entry || typeof entry !== 'object' || entry.installed !== true) continue;
+    const defaultUrl = safeHttpsUrl(entry.default_url);
+    const url = safeHttpsUrl(entry.url) || defaultUrl;
+    const label = nonEmptyText(entry.label);
+    out[key] = {
       installed: true,
-      status: nonEmptyText(sd.status) || 'ready',
-      version: nonEmptyText(sd.version),
+      status: nonEmptyText(entry.status) || 'ready',
+      version: nonEmptyText(entry.version),
       url,
       default_url: defaultUrl,
-      custom_domain: nonEmptyText(sd.custom_domain),
-      updated_at: nonEmptyText(sd.updated_at),
+      custom_domain: nonEmptyText(entry.custom_domain),
+      updated_at: nonEmptyText(entry.updated_at),
+      ...(label ? { label } : {}),
     };
   }
   return out;

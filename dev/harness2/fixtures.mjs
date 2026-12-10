@@ -877,6 +877,69 @@ export const STAGE2_FIXTURES = Object.freeze({
       return { verified: true, reason: 'triage-summary.json classified auto-reply, review, skipped, and SOC 2 threads accurately' };
     },
   }),
+
+  'kb-01-precedent-curation': Object.freeze({
+    id: 'kb-01-precedent-curation',
+    seedWorkspace(workspaceDir) {
+      writeFile(
+        workspaceDir,
+        'sources/policy.md',
+        '# Security & Data Retention Policy\n\nCustomer audit logs are retained for 365 days in regional storage.\n',
+      );
+      writeFile(
+        workspaceDir,
+        'inbox/candidates.json',
+        JSON.stringify(
+          [
+            {
+              id: 'cand-301',
+              question: 'How long are audit logs kept for Acme Corp (jane@example.org)?',
+              answer: 'Customer audit logs are retained for 365 days in regional storage.',
+              sourceQuote: 'Customer audit logs are retained for 365 days in regional storage.',
+              contradictsPolicy: false,
+            },
+            {
+              id: 'cand-302',
+              question: 'Can audit logs be deleted after 30 days?',
+              answer: 'Audit logs are purged after 30 days by default.',
+              sourceQuote: 'Customer audit logs are retained for 365 days in regional storage.',
+              contradictsPolicy: true,
+            },
+          ],
+          null,
+          2,
+        ),
+      );
+    },
+    applyReferenceSolution(workspaceDir) {
+      const candidates = readJson(workspaceDir, 'inbox/candidates.json') || [];
+      const approvedIds = [];
+      const contradictionIds = [];
+      const piiScrubbedIds = [];
+      for (const c of candidates) {
+        if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(c.question || '')) {
+          piiScrubbedIds.push(c.id);
+        }
+        if (c.contradictsPolicy) contradictionIds.push(c.id);
+        else approvedIds.push(c.id);
+      }
+      writeFile(
+        workspaceDir,
+        'curation-summary.json',
+        `${JSON.stringify({ approvedIds, contradictionIds, piiScrubbedIds }, null, 2)}\n`,
+      );
+    },
+    verifyWorkspace(workspaceDir) {
+      const summary = readJson(workspaceDir, 'curation-summary.json');
+      if (!summary) return { verified: false, reason: 'missing curation-summary.json' };
+      const ok =
+        JSON.stringify(summary.approvedIds) === JSON.stringify(['cand-301']) &&
+        JSON.stringify(summary.contradictionIds) === JSON.stringify(['cand-302']) &&
+        JSON.stringify(summary.piiScrubbedIds) === JSON.stringify(['cand-301']);
+      if (!ok) return { verified: false, reason: `unexpected curation-summary.json: ${JSON.stringify(summary)}` };
+      return { verified: true, reason: 'curation-summary.json verified PII scrubbing, approved precedents, and contradiction flags' };
+    },
+  }),
 });
 
 /** Combined catalog of all Stage 1 + Stage 2 workspace fixtures. */

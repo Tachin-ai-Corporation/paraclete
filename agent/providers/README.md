@@ -24,3 +24,7 @@ Workspace API clients (Drive, Calendar, Gmail, Docs, Sheets, Slides) the skills'
 | `workspace-sheets.mjs` | Google Sheets: tabs and values, new Sheets from CSV, value writes and domain read/comment sharing in Sheets the agent owns; A1 notation |
 | `workspace-slides.mjs` | Google Slides: a deck as text with speaker notes, and new decks from an outline |
 | `workspace-mcp.mjs` | Official Google Workspace remote MCP servers (Streamable HTTP JSON-RPC over domain-wide delegation), including Universal Search (`search_corpus`) |
+| `addon-client.mjs` | Shared GCE metadata OIDC service-to-service HTTP client and `config/addons` resolver for optional co-hosted departmental portals |
+| `support-desk.mjs` | Client for the optional `paraclete-support-desk` add-on portal (`config/addons.support_desk`) |
+| `legal-desk.mjs` | Client for the optional `paraclete-legal-desk` add-on portal (`config/addons.legal_desk`) |
+| `knowledge-desk.mjs` | Client for the optional `paraclete-knowledge-desk` add-on portal (`config/addons.knowledge_desk`) |

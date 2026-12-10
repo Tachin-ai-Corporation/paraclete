@@ -1,0 +1,16 @@
+{
+  "id": "p-kb-conversational-qa",
+  "name": "Conversational Knowledge Q&A and Curator Card Revision",
+  "description": "Answering direct employee, counsel, and admin questions in Knowledge Desk Copilot, Google Chat, or Gmail with grounded citations and staleness warnings, and executing human revision instructions on staged kb_reviews cards.",
+  "narrative": "Distinguish read-only Q&A from card revisions. For read-only questions ('What is our position on X?'), use a fast single-checkpoint plan: run `kb-search`, inspect any referenced `company_sources` chunks, run `kb-verify-quotes` if quoting verbatim, warn clearly with `STALE` when `ageDays > freshnessDays`, and answer directly with exact `sourceId`, `precedentId`, `driveId`, and section headings. For revision requests in Knowledge Desk Copilot, Google Chat, or email ('Reclassify under privacy', 'Verify the SLA citation', 'Ping the security owner'), inspect the referenced `kb_reviews` / `kb_submissions` / `kb_contradictions` record (`kb-desk-stage get`, `kb-desk-inbox get`), run `kb-check-pii` or `kb-verify-quotes` on any revised text, apply the requested update via `kb-desk-stage update` (or `kb-desk-chase upsert` if asked to contact an owner), and reply concisely in-thread citing the updated card ID and exact sections.",
+  "intent_keywords": [
+    "ask curator",
+    "copilot revision",
+    "reclassify review",
+    "company policy question",
+    "what is our position",
+    "confirm citation"
+  ],
+  "status": "active",
+  "version": 1
+}

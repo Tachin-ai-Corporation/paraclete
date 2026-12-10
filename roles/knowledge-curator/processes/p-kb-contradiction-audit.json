@@ -1,0 +1,16 @@
+{
+  "id": "p-kb-contradiction-audit",
+  "name": "Spec Drift and Contradiction Audit",
+  "description": "Comparing updated Drive source documents against published company_precedents to surface conflicting SLAs, retention windows, or policy claims, opening kb_contradictions records, staging update/retire review cards, and recording polite owner freshness chases.",
+  "narrative": "Split drift auditing into two checkpoints. Checkpoint 1 (Diff & Precedent Cross-Check): When a watched source's hash changes or a source crosses `freshnessDays`, export the latest source text read-only and run `kb-diff-sources --old <prev> --new <curr> --precedents-json <precedents>` to extract every changed numeric SLA, retention window, or policy commitment (such as `48 hours` vs `24 hours`, or `30 days` vs `14 days`) and list affected `company_precedents`. Verify exact verbatim quotes from the updated source with `kb-verify-quotes`. Checkpoint 2 (Conflict Flagging & Owner Chases): For each verified contradiction, open a `kb_contradictions` record (`kb-desk-conflict report`) with severity (`high`, `medium`, `low`), `sourceClaim`, `precedentClaim`, and `recommendedResolution` (`update_precedent` or `retire_precedent`), and stage a linked `resolve_contradiction` card (`kb-desk-stage create`) with 1-click `Update Precedent`, `Retire Precedent`, and `Keep Precedent` options. For sources past `freshnessDays`, send a polite owner confirmation ping (when Workspace is active) and record it with `kb-desk-chase upsert`.",
+  "intent_keywords": [
+    "spec drift",
+    "contradiction audit",
+    "freshness audit",
+    "stale source",
+    "owner chase",
+    "sla changed"
+  ],
+  "status": "active",
+  "version": 1
+}

@@ -406,6 +406,12 @@ Params: `{ action?: "grant"|"revoke", email: string }`. Only on roles in `MAIL_S
 
 Result: `{ account, action, email, verification_status?, accepted?, mailbox_url?, removed?, message, check }`.
 
+### `kb_sync`
+
+Params: `{ drive?: string, source_id?: string, category?: string, qa_sheet?: boolean, freshness_days?: number, force?: boolean }`. Runs on the VM using the agent's own Drive client to sync a registered Drive folder, Google Doc, Sheet, Slides deck, or Q&A spreadsheet (or all active registered Drive sources when no target is passed) into `company_sources` and `company_precedents` without modifying any original Drive file.
+
+Result: `{ checked_at, project, targetId?, targetsChecked?, syncedSources, skipped, importedPrecedents, errors }`.
+
 ## The admin settings document
 
 `config/settings` holds what a dashboard admin changes:

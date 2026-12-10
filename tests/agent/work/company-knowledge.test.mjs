@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemory, createMemoryFiles } from '../../../agent/organs/temporal-memory/memory.mjs';
+import { COLLECTIONS } from '../../../agent/storage/collections.mjs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  chunkDocumentText,
+  evaluateSourceFreshness,
+  parseCsvRows,
+  parseQaRows,
+  renderKnowledgeRecallBlock,
+  resolveKnowledgeProjectId,
+  sanitizePrecedentText,
+  searchCompanyKnowledge,
+  upsertCompanyPrecedent,
+  upsertCompanySource,
+} from '../../../agent/work/company-knowledge.mjs';
+
+function makeFakeDb() {
+  const store = new Map();
+  return {
+    async read(path) {
+      const v = store.get(path);
+      return v ? structuredClone(v) : null;
+    },
+    async write(path, data) {
+      store.set(path, { ...structuredClone(data), id: path.split('/').pop() });
+      return store.get(path);
+    },
+    async query(_parent, col) {
+      const prefix = `${col}/`;
+      return [...store.entries()]
+        .filter(([k]) => k.startsWith(prefix))
+        .map(([, v]) => structuredClone(v));
+    },
+  };
+}
+
+test('chunkDocumentText splits sections safely under Firestore size bounds', () => {
+  const md = [
+    '# Security Architecture',
+    '## Encryption',
+    'All customer data is encrypted with AES-256 at rest and TLS 1.3 in transit.',
+    '## Key Management',
+    'Customer Cloud KMS keys rotate every 90 days automatically.',
+  ].join('\n');
+  const res = chunkDocumentText(md, { maxChunkChars: 120 });
+  assert.ok(res.chunks.length >= 2);
+  assert.ok(res.headings.some((h) => /Encryption|Security/.test(h)));
+  assert.equal(res.sha256.length, 64);
+});
+
+test('parseCsvRows and parseQaRows normalize spreadsheet Q&A rows and sanitizePrecedentText strips PII', () => {
+  const csv = 'Question,Approved Answer,Category,Fallback\n"Do you train on customer data?","No, zero customer data is used for training (see legal@example.org).","product","Contractual commitment via DPA"';
+  const rows = parseCsvRows(csv);
+  assert.equal(rows.length, 2);
+  const qa = parseQaRows(rows, { sourceDocId: 'sheet_1' });
+  assert.equal(qa.length, 1);
+  assert.equal(qa[0].category, 'product');
+  const cleaned = sanitizePrecedentText(qa[0].approvedAnswer, { redactTerms: ['Vendor Corp'] });
+  assert.doesNotMatch(cleaned, /legal@example\.org/);
+  assert.match(cleaned, /\[redacted-email\]/);
+});
+
+test('upsert, search, freshness evaluation, and recall rendering work cleanly together', async () => {
+  const db = makeFakeDb();
+  let t = Date.parse('2026-12-10T10:00:00Z');
+  const now = () => t;
+
+  await upsertCompanySource(db, {
+    kind: 'drive_doc',
+    title: 'Security Posture Overview',
+    category: 'security',
+    driveId: 'doc_sec_001',
+    freshnessDays: 30,
+    driveModifiedTime: '2026-08-01T00:00:00Z',
+    content: '# Breach SLA\nStandard security incident breach notification window is 48 hours from confirmation.',
+  }, { now });
+
+  await upsertCompanyPrecedent(db, {
+    category: 'privacy',
+    topic: 'Breach Notification',
+    question: 'Can we accept a 12-hour breach notification SLA in enterprise DPAs?',
+    approvedAnswer: 'Standard breach notice window is 48 hours.',
+    fallbackPosition: 'Counsel may approve 36-hour compromise for Fortune 500 accounts.',
+    approvedBy: 'counsel@example.com',
+    sourceRef: 'MAT-1042',
+  }, { now });
+
+  const hits = await searchCompanyKnowledge(db, { query: 'breach notification 12-hour 48 hours', limit: 5, now });
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].hitType, 'precedent');
+  assert.match(hits[0].snippet, /36-hour/);
+  const srcHit = hits.find((h) => h.hitType === 'source');
+  assert.equal(srcHit.isStale, true);
+  assert.ok(srcHit.ageDays > 30);
+
+  const block = renderKnowledgeRecallBlock(hits);
+  assert.match(block, /Company Knowledge/);
+  assert.match(block, /MAT-1042/);
+  assert.match(block, /STALE/);
+  assert.equal(resolveKnowledgeProjectId({ company_knowledge_project: 'shared-hub-123' }, 'local-1'), 'shared-hub-123');
+  assert.equal(evaluateSourceFreshness({ driveModifiedTime: '2026-12-09T00:00:00Z', freshnessDays: 30 }, t).isStale, false);
+});
+
+test('searchCompanyKnowledge accepts numeric now timestamps and memory.recall injects KB hits cleanly', async () => {
+  const store = new Map();
+  const baseDb = {
+    async read(path) {
+      const v = store.get(path);
+      return v ? structuredClone(v) : null;
+    },
+    async write(path, data) {
+      store.set(path, { ...structuredClone(data), id: path.split('/').pop() });
+      return store.get(path);
+    },
+    async query(_parent, col) {
+      const prefix = `${col}/`;
+      return [...store.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => structuredClone(v));
+    },
+  };
+  const db = {
+    read: baseDb.read,
+    write: baseDb.write,
+    query: async (...args) => {
+      if (args.length === 1 && typeof args[0] === 'object') {
+        return baseDb.query('', args[0].collectionId);
+      }
+      return baseDb.query(...args);
+    },
+  };
+  const nowMs = Date.parse('2026-12-10T10:00:00Z');
+  await upsertCompanySource(db, {
+    kind: 'drive_doc',
+    title: 'Security Posture Overview',
+    category: 'security',
+    driveId: 'doc_sec_002',
+    driveModifiedTime: '2026-12-09T00:00:00Z',
+    content: '# Breach SLA\nStandard security breach notification window is 48 hours.',
+  }, { now: nowMs });
+  await upsertCompanyPrecedent(db, {
+    category: 'privacy',
+    topic: 'Breach Notification',
+    question: 'Can we accept 12-hour breach notification?',
+    approvedAnswer: 'Standard is 48 hours.',
+    fallbackPosition: '36-hour enterprise fallback approved by Counsel.',
+    sourceRef: 'SIM-MAT-1001',
+  }, { now: nowMs });
+
+  const numericHits = await searchCompanyKnowledge(db, { query: 'breach notification SLA', limit: 5, now: nowMs });
+  assert.equal(numericHits.length, 2);
+
+  const dir = mkdtempSync(join(tmpdir(), 'kb-mem-'));
+  const files = createMemoryFiles({
+    workingMemoryFile: join(dir, 'MEMORY.md'),
+    deepTruthsFile: join(dir, 'DEEP_TRUTHS.md'),
+  });
+  const logs = [];
+  const calls = [];
+  const mem = createMemory({
+    db,
+    callAgent: async (_name, payload) => {
+      calls.push(payload.instruction);
+      return { success: true, output: 'No relevant context found.' };
+    },
+    files,
+    clock: () => nowMs,
+    log: (level, message) => logs.push({ level, message }),
+  });
+
+  await mem.recall('Review breach notification SLA request');
+  assert.equal(logs.some((l) => l.level === 'WARN' && /company knowledge search failed/i.test(l.message)), false);
+  const telemetry = logs.find((l) => /recall_layers/.test(l.message));
+  assert.ok(telemetry && /kbHits=2\b/.test(telemetry.message), `expected kbHits=2, got ${telemetry?.message}`);
+  assert.match(calls[0], /## Company Knowledge \(authoritative sources & approved precedents\)/);
+  assert.match(calls[0], /36-hour enterprise fallback/);
+
+  // Ensure Company Knowledge survives end-truncation even when work digests exceed CANDIDATE_BUDGET_CHARS.
+  for (let i = 0; i < 40; i++) {
+    await db.write(`${COLLECTIONS.work}/w-bulk-${i}`, {
+      id: `w-bulk-${i}`,
+      type: 'M',
+      status: 'complete',
+      title: `Breach review bulk historical item ${i} ${'x'.repeat(250)}`,
+      output: `Detailed archived output ${'y'.repeat(350)}`,
+      created_at: '2026-12-09T12:00:00.000Z',
+      completed_at: '2026-12-09T13:00:00.000Z',
+    });
+  }
+  await mem.recall('Review breach notification SLA request', {
+    resources: { 'doc:spec': { kind: 'doc', name: 'Spec', id: '1SpecDoc00000000000' } },
+  });
+  const trimmedPrompt = calls[1];
+  assert.ok(trimmedPrompt.indexOf('## Known Resources') < trimmedPrompt.indexOf('## Company Knowledge'));
+  assert.match(trimmedPrompt, /36-hour enterprise fallback/);
+});

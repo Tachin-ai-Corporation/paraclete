@@ -1,0 +1,14 @@
+{
+  "id": "knowledge-desk",
+  "name": "Knowledge Desk Operations",
+  "version": 1,
+  "when_to_use": "Listing and updating Knowledge Desk intake submissions (kb-desk-inbox), staging or revising 1-click curation review cards (kb-desk-stage), reporting and resolving source-to-precedent contradictions (kb-desk-conflict), tracking stale-source owner chases (kb-desk-chase), and verifying the hash-chained audit ledger (kb-desk-audit).",
+  "organs": ["motor", "cerebellum"],
+  "commands": [
+    "kb-desk-inbox",
+    "kb-desk-stage",
+    "kb-desk-conflict",
+    "kb-desk-chase",
+    "kb-desk-audit"
+  ]
+}

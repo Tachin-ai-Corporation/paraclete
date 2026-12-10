@@ -625,9 +625,9 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
     assert.equal(outPromote.read().candidateId, 'candidate-head');
   });
 
-  it('covers all 14 installed roles in Stage 2 benchmark suites', () => {
+  it('covers all 15 installed roles in Stage 2 benchmark suites', () => {
     const installedRoles = rolesForStage('stage2', { repoRoot: process.cwd() });
-    assert.ok(installedRoles.length >= 14);
+    assert.ok(installedRoles.length >= 15);
     for (const role of installedRoles) {
       const tasks = selectBenchmarkTasks({ stage: 'stage2', role });
       assert.ok(tasks.length >= 1, `expected at least 1 benchmark task for installed role '${role}'`);
@@ -813,10 +813,10 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
     }
   });
 
-  it('Step 2: seeds all 11 Stage 2 specialist workspace fixtures and passes Stage 2 live evaluation', async () => {
+  it('Step 2: seeds all 12 Stage 2 specialist workspace fixtures and passes Stage 2 live evaluation', async () => {
     const stage2Ids = Object.keys(STAGE2_FIXTURES);
-    assert.equal(stage2Ids.length, 11);
-    assert.equal(Object.keys(ALL_FIXTURES).length, 17);
+    assert.equal(stage2Ids.length, 12);
+    assert.equal(Object.keys(ALL_FIXTURES).length, 18);
 
     for (const id of stage2Ids) {
       const fx = getTaskFixture(id);
@@ -835,7 +835,7 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
     }
 
     const stage2Tasks = selectBenchmarkTasks({ stage: 'stage2' });
-    assert.equal(stage2Tasks.length, 17);
+    assert.equal(stage2Tasks.length, 18);
     const stage2Sample = stage2Tasks.filter((t) =>
       ['gen-01-grounded-synthesis', 'da-01-cohort-variance', 'sec-01-iam-least-privilege'].includes(t.id),
     );
@@ -1450,10 +1450,10 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
     assert.equal(cliRole.scaffold.roleDir, 'roles/qa-lead');
   });
 
-  it('Master Curriculum Playbook: 24 units across 6 organs, 7 engineering roles, 11 specialist roles + artifact verification + stateful progression', async () => {
-    // 1. Verify 24 curriculum units cover all 3 tracks, all 6 organs, and all 18 roles
+  it('Master Curriculum Playbook: 25 units across 6 organs, 7 engineering roles, 12 specialist roles + artifact verification + stateful progression', async () => {
+    // 1. Verify 25 curriculum units cover all 3 tracks, all 6 organs, and all 19 roles
     assert.equal(Object.keys(CURRICULUM_TRACKS).length, 3);
-    assert.equal(MASTER_CURRICULUM_UNITS.length, 24);
+    assert.equal(MASTER_CURRICULUM_UNITS.length, 25);
 
     const organsCovered = new Set(
       MASTER_CURRICULUM_UNITS.filter((u) => u.track === 'organs').map((u) => u.organ),
@@ -1513,7 +1513,7 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
       assert.equal(nextSel.unit.id, 'unit-organ-prefrontal');
 
       const cov = getCurriculumCoverageReport({ statePath });
-      assert.equal(cov.totalUnits, 24);
+      assert.equal(cov.totalUnits, 25);
       assert.equal(cov.completedUnits, 1);
       assert.equal(cov.nextUnitId, 'unit-organ-prefrontal');
 
@@ -1567,9 +1567,9 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
         'utf8',
       );
 
-      // Step through all 24 Epoch 1 units:
+      // Step through all 25 Epoch 1 units:
       // - 1st unit ('unit-organ-cortex') evaluated without promotion (triggers remediation signal)
-      // - remaining 23 units promoted with high capability >= 0.98 (triggers tier_escalation signal)
+      // - remaining 24 units promoted with high capability >= 0.98 (triggers tier_escalation signal)
       for (let i = 0; i < MASTER_CURRICULUM_UNITS.length; i += 1) {
         const u = MASTER_CURRICULUM_UNITS[i];
         const isLast = i === MASTER_CURRICULUM_UNITS.length - 1;
@@ -1598,13 +1598,13 @@ describe('dev/harness2/substrate.mjs, library.mjs, harvest.mjs, promote.mjs, cli
         );
       }
 
-      // Because the 24th unit completed all pending Epoch 1 units, automatic epoch rollover
+      // Because the 25th unit completed all pending Epoch 1 units, automatic epoch rollover
       // should have synthesized Epoch 2 and queued new pending units!
       const postRolloverReport = getCurriculumCoverageReport({ statePath });
       assert.equal(postRolloverReport.epoch, 2);
-      assert.equal(postRolloverReport.baselineUnitsCount, 24);
+      assert.equal(postRolloverReport.baselineUnitsCount, 25);
       assert.ok(postRolloverReport.dynamicUnitsCount > 0, 'Expected synthesized Epoch 2 dynamic units');
-      assert.equal(postRolloverReport.completedUnits, 24);
+      assert.equal(postRolloverReport.completedUnits, 25);
       assert.equal(postRolloverReport.pendingUnits, postRolloverReport.dynamicUnitsCount);
       assert.equal(postRolloverReport.proposalsCount, 1);
       assert.ok(postRolloverReport.nextUnitId.startsWith('unit-epoch2-'));

@@ -1,0 +1,12 @@
+{
+  "id": "knowledge-curation",
+  "name": "Knowledge Curation Verification",
+  "version": 1,
+  "when_to_use": "Screening candidate precedents and intake documents for unredacted PII, counterparty identifiers, and prompt-injection payloads (kb-check-pii), verifying verbatim quote grounding against authoritative source text (kb-verify-quotes), and diffing changed sources against published company_precedents to surface SLA or policy contradictions (kb-diff-sources).",
+  "organs": ["motor", "cerebellum"],
+  "commands": [
+    "kb-check-pii",
+    "kb-verify-quotes",
+    "kb-diff-sources"
+  ]
+}

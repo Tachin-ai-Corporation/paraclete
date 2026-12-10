@@ -1,0 +1,87 @@
+// Tests for roles/knowledge-curator/skills/knowledge-desk CLIs: kb-desk-inbox, kb-desk-stage,
+// kb-desk-conflict, kb-desk-chase, and kb-desk-audit.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Writable } from 'node:stream';
+import { main as inboxMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-inbox.mjs';
+import { main as stageMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-stage.mjs';
+import { main as conflictMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-conflict.mjs';
+import { main as chaseMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-chase.mjs';
+import { main as auditMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-audit.mjs';
+
+function captureIo() {
+  let out = '';
+  let err = '';
+  return {
+    stdout: new Writable({ write(chunk, _e, cb) { out += chunk.toString(); cb(); } }),
+    stderr: new Writable({ write(chunk, _e, cb) { err += chunk.toString(); cb(); } }),
+    getOut: () => out,
+    getErr: () => err,
+  };
+}
+
+describe('knowledge-desk skill CLIs', () => {
+  test('every knowledge-desk CLI answers --help cleanly', async () => {
+    for (const fn of [inboxMain, stageMain, conflictMain, chaseMain, auditMain]) {
+      const io = captureIo();
+      const code = await fn(['--help'], io);
+      assert.equal(code, 0);
+      assert.match(io.getOut(), /Usage:/);
+    }
+  });
+
+  test('inbox, stage, conflict, chase, and audit CLIs call Knowledge Desk client methods cleanly', async () => {
+    const calls = [];
+    const client = {
+      listSubmissions: async (q) => { calls.push(['listSubmissions', q]); return { submissions: [{ id: 'sub_1', submissionNumber: 'KB-SUB-1001', status: 'pending_agent', kind: 'precedent_candidate', originApp: 'legal_desk' }] }; },
+      updateSubmission: async (id, b) => { calls.push(['updateSubmission', id, b]); return { ok: true }; },
+      stageReview: async (b) => { calls.push(['stageReview', b]); return { ok: true, review: { id: 'rev_1' } }; },
+      updateReview: async (id, b) => { calls.push(['updateReview', id, b]); return { ok: true, review: { id } }; },
+      reportConflict: async (b) => { calls.push(['reportConflict', b]); return { ok: true, conflict: { id: 'conf_1' } }; },
+      upsertChase: async (b) => { calls.push(['upsertChase', b]); return { ok: true, chase: { id: 'chase_1' } }; },
+      verifyAudit: async () => { calls.push(['verifyAudit']); return { verified: true, checkedEvents: 5 }; },
+    };
+
+    assert.equal(await inboxMain(['list', '--status', 'pending_agent', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(await inboxMain(['status', 'sub_1', '--to', 'quarantine', '--prompt-injection', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(await stageMain([
+      'create',
+      '--submission-id', 'sub_1',
+      '--action-type', 'publish_new_precedent',
+      '--title', 'Publish Retention Answer',
+      '--summary', 'Scrubbed PII and verified quote.',
+      '--category', 'privacy',
+      '--proposal-json', '{"question":"Retention?","approvedAnswer":"30 days."}',
+      '--json',
+    ], { ...captureIo(), client }), 0);
+    assert.equal(await stageMain(['update', 'rev_1', '--category', 'security', '--note', 'Reclassified via Copilot', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(await conflictMain([
+      'report',
+      '--source-id', 'src_1',
+      '--source-title', 'Security Posture',
+      '--precedent-id', 'prec_1',
+      '--precedent-question', 'Breach SLA?',
+      '--severity', 'high',
+      '--source-claim', '24 hours',
+      '--precedent-claim', '48 hours',
+      '--explanation', 'Security doc tightened SLA to 24 hours.',
+      '--stage-review',
+      '--json',
+    ], { ...captureIo(), client }), 0);
+    assert.equal(await chaseMain([
+      'upsert',
+      '--source-id', 'src_soc2',
+      '--owner-email', 'sec-owner@example.com',
+      '--channel', 'gchat',
+      '--status', 'pending_reply',
+      '--json',
+    ], { ...captureIo(), client }), 0);
+    assert.equal(await auditMain(['verify', '--json'], { ...captureIo(), client }), 0);
+
+    assert.equal(calls.length, 7);
+    assert.equal(calls[1][2].promptInjectionHit, true);
+    assert.equal(calls[2][1].sanitizedProposal.category, 'privacy');
+    assert.equal(calls[3][2].category, 'security');
+    assert.equal(calls[4][1].stageReview, true);
+  });
+});
