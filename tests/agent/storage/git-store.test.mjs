@@ -251,6 +251,44 @@ describe('merge, gc and manifest', () => {
     const anonymous = createGitStore({ config: CONFIG, store, logger: () => {} });
     await assert.rejects(anonymous.mergeBranch(repoId, 'mission/m1', 'main', 'auto', 'agent'), /author \{ name, email \} is required/);
   });
+
+  test('every logger call passes a structured level and non-empty message', async () => {
+    const entries = [];
+    const logged = newStore({ logger: (level, message) => entries.push({ level, message }) });
+    const repo = 'logged-repo';
+    await logged.gitStore.ensureRepo(repo);
+    await logged.gitStore.ensureRepo(repo);
+
+    const a = workingTree('log-a');
+    commitFile(a, 'f.txt', 'v1', 'v1.0.0: init');
+    await logged.gitStore.pushBranch(repo, 'main', a, 'agent');
+    const b = newDir('log-b');
+    await logged.gitStore.cloneRepo(repo, 'main', b);
+
+    commitFile(a, 'f.txt', 'v2-a', 'v1.0.1: a');
+    await logged.gitStore.pushBranch(repo, 'main', a, 'agent');
+    commitFile(b, 'other.txt', 'v2-b', 'v1.0.2: b');
+    await logged.gitStore.pushWithRetry(repo, 'main', b, 'agent');
+
+    await logged.gitStore.mergeBranch(repo, 'main', 'main', 'gated', 'agent');
+    for (const [branch, text] of [['mission/l1', 'x'], ['mission/l2', 'y']]) {
+      const d = newDir(`log-${branch.replace('/', '-')}`);
+      await logged.gitStore.cloneRepo(repo, 'main', d);
+      git(['checkout', '-b', branch], d);
+      commitFile(d, 'f.txt', text, `conflict ${text}`);
+      await logged.gitStore.pushBranch(repo, branch, d, 'agent');
+    }
+    await logged.gitStore.mergeBranch(repo, 'mission/l1', 'main', 'auto', 'agent');
+    await logged.gitStore.mergeBranch(repo, 'mission/l2', 'main', 'auto', 'agent');
+    await logged.gitStore.gc(repo, 'main');
+
+    assert.ok(entries.length >= 8);
+    for (const e of entries) {
+      assert.ok(['DEBUG', 'INFO', 'WARN', 'ERROR'].includes(e.level), `unexpected log level: ${e.level}`);
+      assert.equal(typeof e.message, 'string');
+      assert.ok(e.message.trim().length > 0);
+    }
+  });
 });
 
 describe('broken chains fail hard', () => {

@@ -76,6 +76,23 @@ test('--exclude-intent, --hours and --limit narrow the summary', async () => {
   assert.equal(r.out, 'No recent completed missions found.\n');
 });
 
+test('includes completed missions already archived, and excludes archived failures or cancellations', async () => {
+  const db = fakeDb(Object.fromEntries([
+    mission('m-delivered', { status: 'archived', archived_reason: 'delivered', completed_at: '2026-10-17T10:30:00.000Z' }),
+    mission('m-child-complete', { status: 'archived', archived_reason: 'child_complete', completed_at: '2026-10-17T09:30:00.000Z' }),
+    mission('m-cancelled', { status: 'archived', archived_reason: 'cancelled', completed_at: '2026-10-17T11:00:00.000Z' }),
+    mission('m-failed', { status: 'archived', archived_reason: 'stale_failed', completed_at: '2026-10-17T11:00:00.000Z' }),
+    mission('m-rejected', { status: 'archived', archived_reason: 'rejected', completed_at: '2026-10-17T11:00:00.000Z' }),
+    mission('m-timed-out', { status: 'archived', archived_reason: 'timed_out', completed_at: '2026-10-17T11:00:00.000Z' }),
+    mission('m-unanswered', { status: 'archived', archived_reason: 'unanswered', completed_at: '2026-10-17T11:00:00.000Z' }),
+  ]));
+  const r = await summarize([], db);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Mission 1: Mission m-delivered/);
+  assert.match(r.out, /Mission 2: Mission m-child-complete/);
+  assert.match(r.out, /--- 2 completed missions in the last 24 hours ---/);
+});
+
 test('an outage is an error, not a quiet day', async () => {
   const db = fakeDb();
   db.state.down = true;

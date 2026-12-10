@@ -15,7 +15,7 @@ import { destinationProblem, saveFile } from '../drive/drive-get.mjs';
 
 export const USAGE = [
   'Usage: docs-get <doc link or id> [--format md|text] [--tab <tab id or title>] [--comments | --all-comments] [--max-chars <n>] [--json]',
-  '       docs-get <doc link or id> (--mission <mission id> | --out <path>) [--format md|text] [--tab <tab id or title>]',
+  '       docs-get <doc link or id> (--mission <mission id> | --out <path>) [--format md|text] [--tab <tab id or title>] [--json]',
 ].join('\n');
 
 const DEFAULT_MAX_CHARS = 40_000;
@@ -92,7 +92,7 @@ export function parseArgs(argv) {
   if (saving) {
     const problem = destinationProblem(values);
     if (problem) return { error: problem };
-    if (values.comments || values['all-comments'] || values.json) return { error: 'saving to a file takes only --format and --tab' };
+    if (values.comments || values['all-comments']) return { error: 'saving to a file takes only --format, --tab and --json' };
   }
   return {
     id, format, tab: values.tab, comments: values.comments === true || values['all-comments'] === true, allComments: values['all-comments'] === true,
@@ -134,6 +134,14 @@ export async function main(argv, deps = {}) {
     if (args.saving) {
       const name = `${info.name || doc.title || info.id}.${args.format === 'md' ? 'md' : 'txt'}`;
       const saved = saveFile({ bytes: Buffer.from(text, 'utf8'), name, mission: args.mission, out: args.out, missionsRoot: runtime.paths.data.missions, cwd: deps.cwd });
+      if (args.json) {
+        stdout.write(`${JSON.stringify({
+          id: info.id, title: info.name, link, owned, owners: info.owners || [], shared_drive: info.driveId || null,
+          revision: doc.revisionId || null, format: args.format, path: saved.path, size: saved.size,
+          sha256: saved.sha256, replaced: saved.replaced,
+        }, null, 2)}\n`);
+        return 0;
+      }
       stdout.write([
         `Saved ${saved.path}${saved.replaced ? ' (replacing an earlier copy)' : ''}`,
         `"${info.name}" as ${args.format === 'md' ? 'Markdown' : 'text'} | ${saved.size} bytes | from ${link}`,

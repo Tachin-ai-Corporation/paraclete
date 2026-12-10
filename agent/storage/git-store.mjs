@@ -244,7 +244,7 @@ export function createRemoteStore({
  * @param {{name: string, email: string}} [options.author] identity on merge commits; required by mergeBranch
  * @param {Function} [options.getAccessToken] token source for the default store
  * @param {Function} [options.fetch]          fetch for the default store
- * @param {Function} [options.logger]         logger; defaults to stderr, so stdout stays clean for a CLI
+ * @param {Function} [options.logger]         (level, message) => void; defaults to stderr, so stdout stays clean for a CLI
  */
 export function createGitStore({ config, store, author, getAccessToken, fetch, logger } = {}) {
   if (!config?.bucket) throw new Error('createGitStore: config.bucket is required');
@@ -262,7 +262,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     maxPushRetries: config.maxPushRetries || DEFAULT_MAX_PUSH_RETRIES,
   };
   const backend = store || createRemoteStore({ getAccessToken, fetch });
-  const log = logger || ((...args) => console.error('[git-store]', ...args));
+  const log = logger || ((level, msg) => console.error(`[git-store] ${level}: ${msg}`));
 
   const bundleObjectPath = (repoId, bundleSha) => `${settings.prefix}${repoId}/bundles/${bundleSha}.bundle`;
   const repoDocPath = (repoId) => `${reposCollection}/${repoId}`;
@@ -307,7 +307,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
 
     const existing = await backend.firestoreRead(settings.gcpProject, docPath);
     if (existing?.fields) {
-      log('ensureRepo: repo already exists:', repoId);
+      log('DEBUG', `ensureRepo: repo already exists: ${repoId}`);
       return repoSummary(repoId, existing.fields, mergePolicy);
     }
 
@@ -321,12 +321,12 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     });
     const result = await backend.firestoreWrite(settings.gcpProject, docPath, fields, { exists: false });
     if (!result.ok) {
-      log('ensureRepo: concurrent create, re-reading:', repoId);
+      log('WARN', `ensureRepo: concurrent create, re-reading: ${repoId}`);
       const reread = await backend.firestoreRead(settings.gcpProject, docPath);
       if (reread?.fields) return repoSummary(repoId, reread.fields, mergePolicy);
     }
 
-    log('ensureRepo: created:', repoId);
+    log('INFO', `ensureRepo: created: ${repoId}`);
     return { id: repoId, default_branch: settings.defaultBranch, merge_policy: mergePolicy, created_at: now, updated_at: now };
   }
 
@@ -503,10 +503,10 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
       const objectPath = bundleObjectPath(repoId, bundleSha);
 
       if (await backend.gcsExists(settings.bucket, objectPath)) {
-        log('push: bundle already exists:', bundleSha.slice(0, 12));
+        log('DEBUG', `push: bundle already exists: ${bundleSha.slice(0, 12)}`);
       } else {
         await backend.gcsPut(settings.bucket, objectPath, readFileSync(bundlePath));
-        log('push: bundle uploaded:', bundleSha.slice(0, 12));
+        log('INFO', `push: bundle uploaded: ${bundleSha.slice(0, 12)}`);
       }
 
       const fields = firestoreEncode({
@@ -518,10 +518,10 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
       const precondition = ref?.updateTime ? { updateTime: ref.updateTime } : { exists: false };
       const result = await backend.firestoreWrite(settings.gcpProject, refDocPath(repoId, branch), fields, precondition);
       if (!result.ok) {
-        log('push: CAS failed (non-fast-forward):', result.reason);
+        log('WARN', `push: CAS failed (non-fast-forward): ${result.reason}`);
         return { status: 'NON_FAST_FORWARD', sha: localHead };
       }
-      log('push: ref advanced:', branch, '->', localHead.slice(0, 12));
+      log('INFO', `push: ref advanced: ${branch} -> ${localHead.slice(0, 12)}`);
       return { status: 'pushed', sha: localHead };
     } finally {
       removeDir(tmpDir);
@@ -547,14 +547,14 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
       const result = await pushBranch(repoId, branch, gitDir, actor);
       if (result.status !== 'NON_FAST_FORWARD') return { ...result, attempts: attempt };
 
-      log(`push: attempt ${attempt}/${maxRetries} got NON_FAST_FORWARD, fetching + rebasing...`);
+      log('WARN', `push: attempt ${attempt}/${maxRetries} got NON_FAST_FORWARD, fetching + rebasing...`);
       await fetchBranch(repoId, branch, gitDir);
       // fetchBranch wrote the new tip to the private remote ref, never to refs/heads, so rebase onto that.
       try {
         git(['rebase', remoteRef(branch)], { cwd: gitDir });
       } catch (e) {
         try { git(['rebase', '--abort'], { cwd: gitDir }); } catch { /* nothing to abort */ }
-        log('push: rebase failed:', e.message?.slice(0, 100));
+        log('WARN', `push: rebase failed: ${e.message?.slice(0, 100)}`);
         return { status: 'failed', sha: null, attempts: attempt };
       }
       await new Promise((r) => setTimeout(r, 100 + Math.random() * 200));
@@ -579,7 +579,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     validateBranch(sourceBranch);
     validateBranch(targetBranch);
     if (policy === 'gated') {
-      log('merge: gated policy, returning AWAITING_APPROVAL');
+      log('INFO', 'merge: gated policy, returning AWAITING_APPROVAL');
       return { status: 'AWAITING_APPROVAL', sha: null };
     }
     if (!author?.name || !author?.email) {
@@ -598,7 +598,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
           try {
             git(['checkout', '-B', targetBranch, remoteRef(targetBranch)], { cwd: tmpDir });
           } catch {
-            log('merge: failed to reset to remote target after re-fetch');
+            log('WARN', 'merge: failed to reset to remote target after re-fetch');
             return { status: 'failed', sha: null };
           }
         }
@@ -617,7 +617,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
               conflicts = git(['diff', '--name-only', '--diff-filter=U'], { cwd: tmpDir })
                 .split('\n').map((s) => s.trim()).filter(Boolean);
             } catch { /* no conflict list */ }
-            log('merge: conflict:', `${e.message?.slice(0, 80)}`
+            log('WARN', `merge: conflict: ${e.message?.slice(0, 80)}`
               + (conflicts.length ? ` [conflicting files: ${conflicts.join(', ').slice(0, 200)}]` : ''));
             try { git(['merge', '--abort'], { cwd: tmpDir }); } catch { /* nothing to abort */ }
             return { status: 'failed', sha: null, reason: 'conflict', conflicts };
@@ -629,7 +629,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
           return { status: 'merged', sha: git(['rev-parse', 'HEAD'], { cwd: tmpDir }) };
         }
         if (pushResult.status !== 'NON_FAST_FORWARD') return { status: 'failed', sha: null };
-        log(`merge: target advanced during merge (attempt ${attempt + 1}), retrying...`);
+        log('WARN', `merge: target advanced during merge (attempt ${attempt + 1}), retrying...`);
       }
       return { status: 'failed', sha: null };
     } finally {
@@ -651,7 +651,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     const ref = await readRef(repoId, branch);
     if (!ref || ref.bundle_keys.length <= 1) return { sha: ref?.sha || null, bundle_keys: ref?.bundle_keys || [] };
 
-    log('gc: consolidating', ref.bundle_keys.length, 'bundles for', `${repoId}/${branch}`);
+    log('INFO', `gc: consolidating ${ref.bundle_keys.length} bundles for ${repoId}/${branch}`);
     const tmpDir = makeTmpDir('gc');
     try {
       const cloneDir = join(tmpDir, 'clone');
@@ -672,14 +672,14 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
       });
       const result = await backend.firestoreWrite(settings.gcpProject, refDocPath(repoId, branch), fields, { updateTime: ref.updateTime });
       if (!result.ok) {
-        log('gc: CAS failed (ref was modified during gc), skipping');
+        log('WARN', 'gc: CAS failed (ref was modified during gc), skipping');
         return { sha: ref.sha, bundle_keys: ref.bundle_keys };
       }
 
       for (const key of ref.bundle_keys.filter((k) => k !== fullBundleSha)) {
         await backend.gcsDelete(settings.bucket, bundleObjectPath(repoId, key));
       }
-      log('gc: consolidated to 1 bundle:', fullBundleSha.slice(0, 12));
+      log('INFO', `gc: consolidated to 1 bundle: ${fullBundleSha.slice(0, 12)}`);
       return { sha: ref.sha, bundle_keys: [fullBundleSha] };
     } finally {
       removeDir(tmpDir);

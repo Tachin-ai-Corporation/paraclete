@@ -64,8 +64,10 @@ export function createArchivalSweeper(deps) {
    *
    * Archives:
    *  1. failed envelopes older than staleCleanupHours
-   *  2. complete envelopes: children at once, top-level ones after staleCleanupHours once delivered
-   *     and their lessons recorded (memory_written), or after archiveAgeDays regardless
+   *  2. complete envelopes: child checkpoints and tasks at once, missions (top-level or
+   *     responsibility-parented) after staleCleanupHours once delivered and their lessons recorded
+   *     (memory_written), responsibility containers (type R) after staleCleanupHours, or after
+   *     archiveAgeDays regardless
    *  3. needs_input envelopes nobody answered within needsInputTimeoutHours
    *  4. cancelled envelopes older than staleCleanupHours
    *  5. timed_out envelopes, at once (they are terminal)
@@ -74,8 +76,8 @@ export function createArchivalSweeper(deps) {
    *  6. waiting envelopes with no resume time, idle longer than waitingTimeoutHours. A timed wait
    *     (wait_resume_at) is never cancelled here: it may last up to a day, and the brain resumes it.
    *  7. active envelopes idle longer than activeTimeoutHours
-   *  8. active, pending, queued, blocked or waiting children whose parent is cancelled, archived,
-   *     failed or gone
+   *  8. active, pending, queued, blocked or waiting non-mission children whose parent is cancelled,
+   *     archived, failed or gone
    *
    * @returns {Promise<number>} how many envelopes were archived
    */
@@ -110,15 +112,16 @@ export function createArchivalSweeper(deps) {
       for (const env of await byStatus('complete')) {
         // Work still waiting for delivery is never archived, child or not.
         if (env.delivery_status === 'pending') continue;
-        // A child is delivered through its mission, so it can go at once.
-        if (env.parent_id) {
+        // A child checkpoint or task is delivered through its mission, so it can go at once. A
+        // scheduled mission carries its responsibility as parent_id, so it keeps mission retention.
+        if (env.parent_id && env.type !== 'M') {
           await archive(env, 'child_complete');
           completeCount++;
           continue;
         }
         const age = env.completed_at || env.updated_at || env.created_at;
         if (!age || age >= staleCutoff) continue;
-        if (env.memory_written) {
+        if (env.memory_written || env.type === 'R') {
           await archive(env, 'delivered');
           completeCount++;
         } else if (age < forceCutoff) {
@@ -208,8 +211,10 @@ export function createArchivalSweeper(deps) {
       }
       if (staleActiveCount) log('INFO', `Cancelled ${staleActiveCount} stale active envelopes`);
 
-      // 8. Orphaned children. A child whose parent can no longer collect it would otherwise run, or
-      // wait, for nothing (including checkpoints left in awaiting_approval after a gate rejection).
+      // 8. Orphaned children. A checkpoint or task whose parent can no longer collect it would
+      // otherwise run, or wait, for nothing (including checkpoints left in awaiting_approval after a
+      // gate rejection). A responsibility container (R) completes as soon as it fires, so a mission
+      // (M) under it is never orphaned by its parent's status.
       const children = [
         ...active,
         ...(await byStatus('pending')),
@@ -217,7 +222,7 @@ export function createArchivalSweeper(deps) {
         ...(await byStatus('blocked')),
         ...(await byStatus('awaiting_approval')),
         ...waiting,
-      ].filter((env) => env.parent_id && env.status !== 'cancelled');
+      ].filter((env) => env.parent_id && env.type !== 'M' && env.status !== 'cancelled');
       let orphanCount = 0;
       for (const env of children) {
         const parent = await firestoreRead(COLLECTIONS.work, env.parent_id);

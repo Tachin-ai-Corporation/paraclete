@@ -107,6 +107,19 @@ describe('archiving finished work', () => {
     assert.equal(h.statusOf('w-undelivered'), 'complete');
   });
 
+  it('keeps scheduled missions complete until staleCleanupHours and archives stale R containers without memory_written', async () => {
+    const h = harness([
+      { id: 'w-r-old', type: 'R', parent_id: null, status: 'complete', completed_at: ago(25) },
+      { id: 'w-m-fresh', type: 'M', parent_id: 'w-r-old', status: 'complete', completed_at: ago(2), memory_written: true },
+      { id: 'w-m-stale', type: 'M', parent_id: 'w-r-old', status: 'complete', completed_at: ago(25), memory_written: true },
+    ]);
+    await h.sweeper.sweep();
+    assert.equal(h.statusOf('w-m-fresh'), 'complete');
+    assert.equal(h.doc('w-m-stale').archived_reason, 'delivered');
+    assert.equal(h.doc('w-r-old').archived_reason, 'delivered');
+    assert.ok(!h.logs.some((l) => /Force-archiving/.test(l)));
+  });
+
   it('archives a top-level mission once stale and its lessons are recorded, or after the force age', async () => {
     const h = harness([
       { id: 'w-recorded', status: 'complete', completed_at: ago(25), memory_written: true },
@@ -173,6 +186,25 @@ describe('cancelling work that can no longer progress', () => {
     assert.equal(h.doc('w-c2').cancelled_reason, 'Parent w-missing not found');
     assert.equal(h.statusOf('w-c3'), 'cancelled', 'a timed wait under a dead parent waits for nothing');
     assert.equal(h.statusOf('w-c4'), 'active');
+  });
+
+  it('never cancels a scheduled mission or its live children when its responsibility parent is complete or archived', async () => {
+    const h = harness([
+      { id: 'w-r-done', type: 'R', parent_id: null, status: 'complete', completed_at: ago(0.1) },
+      { id: 'w-r-arch', type: 'R', parent_id: null, status: 'archived', completed_at: ago(30) },
+      { id: 'w-m-active', type: 'M', parent_id: 'w-r-done', status: 'active', updated_at: ago(0.1) },
+      { id: 'w-m-queued', type: 'M', parent_id: 'w-r-done', status: 'queued', updated_at: ago(0.1) },
+      { id: 'w-m-pending', type: 'M', parent_id: 'w-r-done', status: 'pending', updated_at: ago(0.1) },
+      { id: 'w-m-waiting', type: 'M', parent_id: 'w-r-arch', status: 'waiting', updated_at: ago(0.1), wait_resume_at: ahead(2) },
+      { id: 'w-m-blocked', type: 'M', parent_id: 'w-r-arch', status: 'blocked', updated_at: ago(0.1) },
+      { id: 'w-m-gate', type: 'M', parent_id: 'w-r-done', status: 'awaiting_approval', updated_at: ago(0.1) },
+      { id: 'w-c-live', type: 'C', parent_id: 'w-m-active', status: 'active', updated_at: ago(0.1) },
+      { id: 'w-t-live', type: 'T', parent_id: 'w-c-live', status: 'active', updated_at: ago(0.1) },
+    ]);
+    await h.sweeper.sweep();
+    for (const id of ['w-m-active', 'w-m-queued', 'w-m-pending', 'w-m-waiting', 'w-m-blocked', 'w-m-gate', 'w-c-live', 'w-t-live']) {
+      assert.notEqual(h.statusOf(id), 'cancelled', `${id} should not be cancelled`);
+    }
   });
 
   it('an envelope cancelled earlier in the sweep is not cancelled again as an orphan', async () => {

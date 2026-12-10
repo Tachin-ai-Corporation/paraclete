@@ -158,7 +158,7 @@ export async function main(argv, deps = {}) {
 
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
-    const logger = (...parts) => stderr.write(`[git-store] ${parts.join(' ')}\n`);
+    const logger = (level, msg) => stderr.write(`[git-store] ${level}: ${msg}\n`);
     const store = deps.gitStore || gitStoreFromRuntime(runtime, { logger });
     const result = await handler(args, { store, actor: runtime.identity.name });
     stdout.write(`${JSON.stringify(result, null, 2)}\n`);

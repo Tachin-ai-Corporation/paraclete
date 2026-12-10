@@ -10,6 +10,8 @@ import { CliError, createCliRuntime } from './cli-runtime.mjs';
 
 /** How many of the newest missions one run looks through for completed ones. */
 const SCAN_LIMIT = 300;
+/** Archived missions that finished cleanly (not failed, cancelled, rejected, timed_out or unanswered). */
+const COMPLETED_ARCHIVED = new Set(['delivered', 'delivered_no_memory', 'child_complete']);
 
 const USAGE = `Usage: session-summary [--hours 24] [--limit 20] [--exclude-intent <intent>]
 Summarizes the missions completed in the last --hours, newest first, for memory consolidation.`;
@@ -54,7 +56,8 @@ export async function main(argv, deps = {}) {
       [{ field: 'type', op: 'EQUAL', value: { stringValue: 'M' } }],
       { orderBy: 'created_at', orderDirection: 'DESCENDING', limit: SCAN_LIMIT, strict: true });
     const shown = missions
-      .filter((m) => m.status === 'complete' && typeof m.completed_at === 'string' && m.completed_at >= cutoff)
+      .filter((m) => (m.status === 'complete' || (m.status === 'archived' && COMPLETED_ARCHIVED.has(m.archived_reason)))
+        && typeof m.completed_at === 'string' && m.completed_at >= cutoff)
       .filter((m) => !(opts.excludeIntent && m.intent === opts.excludeIntent))
       .sort((a, b) => b.completed_at.localeCompare(a.completed_at))
       .slice(0, opts.limit);

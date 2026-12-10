@@ -35,7 +35,7 @@ message says what to do), 2 a mistake in the command (fix the arguments; do not 
   tabs prints each, headed with its title and tab id; `--tab` picks one. `--comments` adds the open
   comments (`--all-comments` the resolved ones too). The text is cut at 40000 characters
   (`--max-chars` up to 400000) and says so.
-- `docs-get <doc link or id> (--mission <mission id> | --out <path>) [--format md|text] [--tab <tab id or title>]`
+- `docs-get <doc link or id> (--mission <mission id> | --out <path>) [--format md|text] [--tab <tab id or title>] [--json]`
   saves the whole document as a `.md` or `.txt` file in the mission's inbox (or at a path) instead.
 - `docs-create --title <title> (--from <markdown file> --mission <mission id> | --text <markdown>) [--folder <drive folder link or id>] [--json]`
   makes a new Google Doc from Markdown: headings, lists, emphasis, links and tables become a
