@@ -213,19 +213,6 @@ export function createMemory({
         }
       }
 
-      // Known resources lead, not trail: the candidates are cut from the end, and these lines are
-      // small, deterministic and the costliest to lose (an id re-derived is an id searched for again).
-      const ledger = { ...(context.resources || {}) };
-      const resourceEntries = rankCoreMemory(entries.filter((e) => e.category === 'resources'), terms).slice(0, 25);
-      for (const e of resourceEntries) {
-        const r = parseResourceFact(e.fact);
-        if (!r) continue;
-        const key = resourceKey(r.kind, r.name);
-        if (!ledger[key]) ledger[key] = { ...r, source: 'core-memory' };
-      }
-      const known = renderResources(ledger, { limit: recallLimit, cues });
-      if (known) blocks.unshift(known);
-
       let kbHits = 0;
       try {
         let kbDb = db;
@@ -238,11 +225,24 @@ export function createMemory({
         const kbBlock = renderKnowledgeRecallBlock(hits, { maxChars: 1800 });
         if (kbBlock) {
           kbHits = hits.length;
-          blocks.push(kbBlock);
+          blocks.unshift(kbBlock);
         }
       } catch (e) {
         log('WARN', `recall: company knowledge search failed: ${e.message}`);
       }
+
+      // Known resources lead, followed by Company Knowledge: candidates are cut from the end, so
+      // compact deterministic references must precede large work digests.
+      const ledger = { ...(context.resources || {}) };
+      const resourceEntries = rankCoreMemory(entries.filter((e) => e.category === 'resources'), terms).slice(0, 25);
+      for (const e of resourceEntries) {
+        const r = parseResourceFact(e.fact);
+        if (!r) continue;
+        const key = resourceKey(r.kind, r.name);
+        if (!ledger[key]) ledger[key] = { ...r, source: 'core-memory' };
+      }
+      const known = renderResources(ledger, { limit: recallLimit, cues });
+      if (known) blocks.unshift(known);
 
       log('INFO', `[TELEMETRY] recall_layers scope=${scope} cues=${cues.length} core=${matched.length + recent.length} digestHits=${digestHits} workHits=${workHits} resourceHits=${Object.keys(ledger).length} kbHits=${kbHits}`);
 

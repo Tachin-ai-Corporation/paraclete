@@ -176,4 +176,23 @@ test('searchCompanyKnowledge accepts numeric now timestamps and memory.recall in
   assert.ok(telemetry && /kbHits=2\b/.test(telemetry.message), `expected kbHits=2, got ${telemetry?.message}`);
   assert.match(calls[0], /## Company Knowledge \(authoritative sources & approved precedents\)/);
   assert.match(calls[0], /36-hour enterprise fallback/);
+
+  // Ensure Company Knowledge survives end-truncation even when work digests exceed CANDIDATE_BUDGET_CHARS.
+  for (let i = 0; i < 40; i++) {
+    await db.write(`${COLLECTIONS.work}/w-bulk-${i}`, {
+      id: `w-bulk-${i}`,
+      type: 'M',
+      status: 'complete',
+      title: `Breach review bulk historical item ${i} ${'x'.repeat(250)}`,
+      output: `Detailed archived output ${'y'.repeat(350)}`,
+      created_at: '2026-12-09T12:00:00.000Z',
+      completed_at: '2026-12-09T13:00:00.000Z',
+    });
+  }
+  await mem.recall('Review breach notification SLA request', {
+    resources: { 'doc:spec': { kind: 'doc', name: 'Spec', id: '1SpecDoc00000000000' } },
+  });
+  const trimmedPrompt = calls[1];
+  assert.ok(trimmedPrompt.indexOf('## Known Resources') < trimmedPrompt.indexOf('## Company Knowledge'));
+  assert.match(trimmedPrompt, /36-hour enterprise fallback/);
 });
