@@ -234,8 +234,11 @@ export function createMemory({
       try {
         let kbDb = db;
         if (typeof db.forProject === 'function') {
-          const settingsDoc = await db.read(`${COLLECTIONS.config}/settings`).catch(() => null);
-          const kbProject = resolveKnowledgeProjectId(settingsDoc, null);
+          const [settingsDoc, addonsDoc] = await Promise.all([
+            db.read(`${COLLECTIONS.config}/settings`).catch(() => null),
+            db.read(`${COLLECTIONS.config}/addons`).catch(() => null),
+          ]);
+          const kbProject = resolveKnowledgeProjectId(settingsDoc, null, addonsDoc);
           if (kbProject) kbDb = db.forProject(kbProject);
         }
         const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now: () => now });

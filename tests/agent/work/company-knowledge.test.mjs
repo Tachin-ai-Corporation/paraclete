@@ -6,8 +6,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  abstractDocument,
   chunkDocumentText,
   evaluateSourceFreshness,
+  inferKnowledgeLayer,
   parseCsvRows,
   parseQaRows,
   renderKnowledgeRecallBlock,
@@ -195,4 +197,41 @@ test('searchCompanyKnowledge accepts numeric now timestamps and memory.recall in
   const trimmedPrompt = calls[1];
   assert.ok(trimmedPrompt.indexOf('## Known Resources') < trimmedPrompt.indexOf('## Company Knowledge'));
   assert.match(trimmedPrompt, /36-hour enterprise fallback/);
+});
+
+test('dual-layer Core vs Pulse filtering, abstraction, and addons hub resolution work end-to-end', async () => {
+  const db = makeFakeDb();
+  const abs = abstractDocument(
+    '# Rollout Plan\nLive Pulse update on customer rollout.\n- EU SSO GA launches within 7 days.',
+    { title: 'EU SSO Launch', category: 'product', knowledgeLayer: 'pulse' },
+  );
+  assert.match(abs.abstract, /Live Pulse/);
+  assert.equal(abs.keyFacts.length, 1);
+  assert.equal(inferKnowledgeLayer({ title: 'Weekly Support Digest', originApp: 'agent_feeder' }), 'pulse');
+
+  await upsertCompanySource(db, {
+    title: 'Enterprise Security Policy',
+    category: 'security',
+    knowledgeLayer: 'core',
+    content: '# KMS\nKeys rotate every 90 days.',
+  });
+  await upsertCompanySource(db, {
+    title: 'Weekly Incident & Release Digest',
+    category: 'product',
+    knowledgeLayer: 'pulse',
+    content: 'Deploy pipeline SLA improved to 12 minutes.',
+  });
+
+  const pulseOnly = await searchCompanyKnowledge(db, { query: 'SLA 12 minutes', layer: 'pulse' });
+  assert.equal(pulseOnly.length, 1);
+  assert.equal(pulseOnly[0].knowledgeLayer, 'pulse');
+
+  const coreOnly = await searchCompanyKnowledge(db, { query: 'KMS 90 days', layer: 'core' });
+  assert.equal(coreOnly.length, 1);
+  assert.equal(coreOnly[0].knowledgeLayer, 'core');
+
+  assert.equal(
+    resolveKnowledgeProjectId({}, 'local-1', { knowledge_desk: { installed: true, hub_project: 'hub-99' } }),
+    'hub-99',
+  );
 });

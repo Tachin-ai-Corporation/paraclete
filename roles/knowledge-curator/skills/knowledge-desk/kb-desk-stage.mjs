@@ -11,12 +11,13 @@ import { createKnowledgeDeskClient } from '../../../../agent/providers/knowledge
 export const USAGE = [
   'Usage: kb-desk-stage list [--status <pending|revision_requested|decided>] [--limit <n>] [--url <https://...>] [--json]',
   '       kb-desk-stage get <review-id> [--url <https://...>] [--json]',
-  '       kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale> --title "<title>" --summary "<text>" [--category <cat>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--duplicates-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]',
-  '       kb-desk-stage update <review-id> [--title "<title>"] [--summary "<text>"] [--category <cat>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--status <pending|revision_requested>] [--note "<text>"] [--url <https://...>] [--json]',
+  '       kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_pulse_update|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale> --title "<title>" --summary "<text>" [--category <cat>] [--layer <core|pulse>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--duplicates-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]',
+  '       kb-desk-stage update <review-id> [--title "<title>"] [--summary "<text>"] [--category <cat>] [--layer <core|pulse>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--status <pending|revision_requested>] [--note "<text>"] [--url <https://...>] [--json]',
 ].join('\n');
 
 const ACTION_TYPES = new Set([
   'publish_new_source',
+  'publish_pulse_update',
   'publish_new_precedent',
   'merge_precedent',
   'resolve_contradiction',
@@ -53,6 +54,7 @@ export function parseArgs(argv) {
         title: { type: 'string' },
         summary: { type: 'string' },
         category: { type: 'string' },
+        layer: { type: 'string' },
         'proposal-json': { type: 'string' },
         'proposal-file': { type: 'string' },
         'pii-diff-json': { type: 'string' },
@@ -114,6 +116,7 @@ export function parseArgs(argv) {
       title,
       summary,
       category: values.category || '',
+      layer: values.layer || '',
       proposalRaw: values['proposal-file'] || values['proposal-json'],
       piiDiffRaw: values['pii-diff-json'],
       duplicatesRaw: values['duplicates-json'],
@@ -133,6 +136,7 @@ export function parseArgs(argv) {
     title: values.title,
     summary: values.summary,
     category: values.category,
+    layer: values.layer,
     proposalRaw: values['proposal-file'] || values['proposal-json'],
     piiDiffRaw: values['pii-diff-json'],
     quotesRaw: values['quotes-json'],
@@ -191,6 +195,7 @@ export async function main(argv, deps = {}) {
     if (args.sub === 'create') {
       const sanitizedProposal = proposal && typeof proposal === 'object' ? { ...proposal } : {};
       if (args.category && !sanitizedProposal.category) sanitizedProposal.category = args.category;
+      if (args.layer && !sanitizedProposal.knowledgeLayer) sanitizedProposal.knowledgeLayer = args.layer;
       const body = {
         submissionId: args.submissionId,
         actionType: args.actionType,
@@ -214,7 +219,12 @@ export async function main(argv, deps = {}) {
     if (args.title) patch.title = args.title;
     if (args.summary) patch.executiveSummary = args.summary;
     if (args.category) patch.category = args.category;
-    if (proposal) patch.sanitizedProposal = proposal;
+    if (args.layer || proposal) {
+      patch.sanitizedProposal = {
+        ...(proposal && typeof proposal === 'object' ? proposal : {}),
+        ...(args.layer ? { knowledgeLayer: args.layer } : {}),
+      };
+    }
     if (piiDiff) patch.piiDiff = piiDiff;
     if (quoteVerification) patch.quoteVerification = quoteVerification;
     if (options) patch.options = options;

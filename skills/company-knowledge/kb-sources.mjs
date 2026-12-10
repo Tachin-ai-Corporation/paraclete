@@ -18,9 +18,9 @@ import {
 import { syncDriveTarget } from '../../agent/work/company-knowledge-sync.mjs';
 
 export const USAGE = [
-  'Usage: kb-sources list [--category <category>] [--include-archived] [--json]',
+  'Usage: kb-sources list [--category <category>] [--layer <all|core|pulse>] [--include-archived] [--json]',
   '       kb-sources get <id> [--json]',
-  '       kb-sources add --title <title> [--category <category>] [--drive <linkOrId>] [--content <text>] [--file <path>] [--qa-sheet] [--freshness-days <n>] [--json]',
+  '       kb-sources add --title <title> [--category <category>] [--layer <core|pulse>] [--drive <linkOrId>] [--content <text>] [--file <path>] [--qa-sheet] [--freshness-days <n>] [--json]',
   '       kb-sources archive <id> [--json]',
 ].join('\n');
 
@@ -38,6 +38,7 @@ export function parseArgs(argv) {
       options: {
         title: { type: 'string' },
         category: { type: 'string' },
+        layer: { type: 'string' },
         drive: { type: 'string' },
         content: { type: 'string' },
         file: { type: 'string' },
@@ -65,6 +66,7 @@ export function parseArgs(argv) {
     id: positionals[0] || '',
     title: values.title || '',
     category: values.category || '',
+    layer: values.layer || '',
     drive: values.drive || '',
     content: values.content || '',
     file: values.file || '',
@@ -76,8 +78,11 @@ export function parseArgs(argv) {
 }
 
 async function openKbDb(runtime) {
-  const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
-  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project);
+  const [settingsDoc, addonsDoc] = await Promise.all([
+    runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
+    runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+  ]);
+  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
   return typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db;
 }
 
@@ -93,7 +98,7 @@ export async function main(argv, deps = {}) {
     const kbDb = deps.kbDb || await openKbDb(runtime);
 
     if (args.sub === 'list') {
-      const sources = await listCompanySources(kbDb, { category: args.category, includeArchived: args.includeArchived });
+      const sources = await listCompanySources(kbDb, { category: args.category, layer: args.layer, includeArchived: args.includeArchived });
       if (args.json) {
         stdout.write(`${JSON.stringify({ count: sources.length, sources: sources.map(({ chunks: _c, ...meta }) => meta) }, null, 2)}\n`);
         return 0;
@@ -142,6 +147,7 @@ export async function main(argv, deps = {}) {
     if (!content) { stderr.write('kb-sources: provide --drive, --content, or --file\n'); return 2; }
     const saved = await upsertCompanySource(kbDb, {
       kind: 'manual_doc',
+      knowledgeLayer: args.layer || 'core',
       title: args.title,
       category: args.category || 'general',
       freshnessDays: args.freshnessDays,

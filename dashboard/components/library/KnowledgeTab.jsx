@@ -13,7 +13,7 @@ import { formatDate, timeAgo } from '@/lib/client/format.js';
 import { Disclosure } from '@/components/agent/Disclosure.jsx';
 import styles from './KnowledgeTab.module.css';
 
-const CATEGORIES = ['all', 'product', 'security', 'privacy', 'legal', 'finance', 'operations', 'general'];
+const CATEGORIES = ['all', 'strategy', 'product', 'security', 'privacy', 'legal', 'customer', 'finance', 'operations', 'general'];
 
 export function KnowledgeTab({ isAdmin }) {
   const [query, setQuery] = useState('');
@@ -223,7 +223,12 @@ export function KnowledgeTab({ isAdmin }) {
                         </div>
                         <div className="muted">{s.driveId ? `drive:${s.driveId}` : s.id} · {(s.headings || []).slice(0, 3).join(', ') || s.kind}</div>
                       </td>
-                      <td><span className="badge badge-plain">{s.category}</span></td>
+                      <td>
+                        <span className="badge badge-plain">{s.category}</span>{' '}
+                        <span className={`badge ${s.knowledgeLayer === 'pulse' ? 'badge-ok' : 'badge-neutral'}`}>
+                          {s.knowledgeLayer || 'core'}
+                        </span>
+                      </td>
                       <td>
                         <span className={`badge ${s.isStale ? 'badge-neutral' : 'badge-ok'}`}>
                           {s.isStale ? `stale (${s.ageDays}d)` : 'fresh'}

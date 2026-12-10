@@ -57,4 +57,42 @@ describe('knowledge-desk provider client', () => {
     assert.match(calls[4].url, /\/api\/v1\/chases$/);
     assert.match(calls[5].url, /\/api\/v1\/audit\/verify$/);
   });
+
+  test('resolves Knowledge Desk hub across GCP projects via company_knowledge_project and calls feeder/pulse endpoints', async () => {
+    const spokeDb = fakeDb();
+    const hubDb = fakeDb();
+    await spokeDb.write('config/settings', { company_knowledge_project: 'hub-project-01' });
+    await hubDb.write('config/addons', {
+      knowledge_desk: {
+        installed: true,
+        hub_project: 'hub-project-01',
+        worker_url: 'https://knowledge-desk-hub.example.com',
+        url: 'https://kb-hub.example.com',
+      },
+    });
+    spokeDb.forProject = (proj) => (proj === 'hub-project-01' ? hubDb : spokeDb);
+
+    const runtime = { db: spokeDb, instance: { project: 'spoke-project-01' }, collections: { config: 'config' } };
+    const cfg = await resolveKnowledgeDeskConfig({ runtime });
+    assert.equal(cfg.apiUrl, 'https://knowledge-desk-hub.example.com');
+
+    const calls = [];
+    const fakeFetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || 'GET' });
+      if (String(url).startsWith('http://metadata.google.internal')) {
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url');
+        const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+        return new Response(`${header}.${payload}.sig`, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, items: [], categories: [] }), { status: 200 });
+    };
+
+    const client = createKnowledgeDeskClient({ runtime, fetch: fakeFetch });
+    await client.getCategories();
+    await client.listPulse({ category: 'product', days: 7 });
+    await client.ingestFeederItem({ title: 'Release Note', category: 'product', knowledgeLayer: 'pulse', content: 'v2 launched.' });
+    assert.ok(calls.some((c) => /\/api\/v1\/categories$/.test(c.url)));
+    assert.ok(calls.some((c) => /\/api\/v1\/pulse\?category=product&days=7$/.test(c.url)));
+    assert.ok(calls.some((c) => c.method === 'POST' && /\/api\/v1\/feeders\/ingest$/.test(c.url)));
+  });
 });

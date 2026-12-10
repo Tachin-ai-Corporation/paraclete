@@ -48,7 +48,13 @@ export function createKnowledgeDeskClient({ runtime = null, url = '', fetch = gl
   return {
     config,
     getOverview: () => request('GET', '/api/v1/overview'),
+    getCategories: () => request('GET', '/api/v1/categories'),
     searchKnowledge: (query = {}) => request('GET', '/api/v1/search', { query }),
+    listPulse: (query = {}) => request('GET', '/api/v1/pulse', { query }),
+    promotePulse: (id, body = {}) => request('POST', `/api/v1/pulse/${encodeURIComponent(id)}/promote`, { body }),
+    listFeeders: () => request('GET', '/api/v1/feeders'),
+    ingestFeederItem: (body) => request('POST', '/api/v1/feeders/ingest', { body }),
+    syncFeeders: (body = {}) => request('POST', '/api/v1/feeders/sync', { body }),
     listSubmissions: (query = {}) => request('GET', '/api/v1/submissions', { query }),
     getSubmission: (id) => request('GET', `/api/v1/submissions/${encodeURIComponent(id)}`),
     createSubmission: (body) => request('POST', '/api/v1/submissions', { body }),

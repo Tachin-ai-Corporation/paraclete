@@ -2,7 +2,7 @@
 
 Classify every incoming request, webhook, email, Chat message, or Knowledge Desk wakeup into one of these five tracks before building the plan:
 
-1. **Source / Drive Folder Intake** — A new reference document, Drive folder, Q&A Sheet, UI submission, or forwarded document needs classification, heading/owner extraction, freshness assignment, prompt-injection screening, and a staged `publish_new_source` review card.
+1. **Source / Drive / Email / Drop / Feeder Intake** — A new reference document, Drive folder, Q&A Sheet, drag-and-drop upload, inbound email + attachment, or agent feeder signal needs classification into **Core Canon (`core`)** vs **Live Pulse (`pulse`)** and category (`strategy`, `product`, `security`, `privacy`, `legal`, `customer`, `finance`, `operations`, `general`), abstract + key facts extraction, prompt-injection screening, and a staged `publish_new_source` or `publish_pulse_update` review card.
 2. **Departmental Precedent Candidate** — A candidate Q&A precedent submitted by `legal_desk`, `support_desk`, or another portal needs PII and counterparty scrubbing (`kb-check-pii`), verbatim quote grounding (`kb-verify-quotes`), semantic duplicate comparison against existing `company_precedents`, and a staged `publish_new_precedent` or `merge_precedent` review card.
 3. **Spec Drift & Contradiction Audit** — A watched source document's hash or content changed, or a scheduled audit detected potential drift against published `company_precedents`. Diff the old and new text (`kb-diff-sources`), identify exact SLA/retention/policy conflicts, open a `kb_contradictions` record (`kb-desk-conflict`), and stage a `resolve_contradiction` review card.
 4. **Conversational Q&A or Curator Revision** —
