@@ -37,6 +37,18 @@ test('dashboard company knowledge service manages sources, Q&A CSV imports, hub 
   assert.equal(listing.sources.length, 1);
   assert.equal(listing.precedents.length, 1);
   assert.equal(listing.hits.length, 2);
+  assert.equal(listing.knowledgeDesk, null);
+
+  await runtime.db.write(`${runtime.collections.config}/addons`, {
+    knowledge_desk: { installed: true, url: 'https://kb.example.com', worker_url: 'https://kb-worker.example.com' },
+  });
+  const withDesk = await readCompanyKnowledge(runtime, {});
+  assert.deepEqual(withDesk.knowledgeDesk, {
+    installed: true,
+    url: 'https://kb.example.com',
+    workerUrl: 'https://kb-worker.example.com',
+    hubProject: runtime.settings.project,
+  });
 
   const detail = await readCompanySourceDetail(runtime, created.source.id);
   assert.match(detail.chunks[0].text, /30 days/);

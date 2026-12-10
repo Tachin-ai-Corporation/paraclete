@@ -105,15 +105,36 @@ export function KnowledgeTab({ isAdmin }) {
   const sources = data?.sources || [];
   const precedents = data?.precedents || [];
   const hits = data?.hits || [];
+  const knowledgeDesk = data?.knowledgeDesk || null;
+  const hubCurationManaged = Boolean(knowledgeDesk?.installed && knowledgeDesk?.url);
 
   return (
     <section className="stack">
+      {hubCurationManaged && (
+        <div className="card row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div className="stack" style={{ gap: '0.2rem' }}>
+            <strong>Knowledge Desk Curation Hub Active</strong>
+            <span className="muted">
+              Curation, PII scrubbing, quote verification, and contradiction reviews are managed by the Knowledge Curator in Knowledge Desk.
+            </span>
+          </div>
+          <a
+            href={knowledgeDesk.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm"
+          >
+            Open Knowledge Desk ↗
+          </a>
+        </div>
+      )}
+
       <div className={styles.topBar}>
         <p className="muted">
           Authoritative company sources (product specs, security posture, playbooks, policies) and approved Q&amp;A precedents.
           Stored in root Firestore (<code>{data?.hubProject || hubData?.effective_project || 'local project'}</code>) so every Paraclete organ and connected Desk portal shares one live knowledge base.
         </p>
-        {isAdmin && (
+        {isAdmin && !hubCurationManaged && (
           <button type="button" className="btn btn-sm" disabled={busy || kbSync.running} onClick={() => syncDriveNow({})}>
             {kbSync.running ? 'Syncing Drive…' : 'Sync all Drive sources'}
           </button>
@@ -209,7 +230,7 @@ export function KnowledgeTab({ isAdmin }) {
                         </span>
                       </td>
                       <td>{s.syncedAt ? <span title={formatDate(s.syncedAt)}>{timeAgo(s.syncedAt)}</span> : '—'}</td>
-                      {isAdmin && (
+                      {isAdmin && !hubCurationManaged && (
                         <td>
                           <button type="button" className="btn btn-sm btn-ghost" onClick={() => archiveSource(s.id)}>Archive</button>
                         </td>
@@ -237,7 +258,7 @@ export function KnowledgeTab({ isAdmin }) {
                     {p.fallbackPosition && <p className="muted">{`Fallback: ${p.fallbackPosition}`}</p>}
                     <div className="row">
                       <span className="muted">{`Approved by ${p.approvedBy || 'counsel'}${p.sourceRef ? ` · ${p.sourceRef}` : ''}`}</span>
-                      {isAdmin && (
+                      {isAdmin && !hubCurationManaged && (
                         <button type="button" className="btn btn-sm btn-ghost" onClick={() => retirePrecedent(p.id)}>Retire</button>
                       )}
                     </div>
@@ -251,6 +272,8 @@ export function KnowledgeTab({ isAdmin }) {
 
       {isAdmin && (
         <div className="stack">
+          {!hubCurationManaged && (
+            <>
           <Disclosure summary="Connect Drive folder / Doc / Q&A Sheet">
             <form
               className={styles.formStack}
@@ -337,6 +360,8 @@ export function KnowledgeTab({ isAdmin }) {
               <button type="submit" className="btn btn-sm" disabled={busy}>Import CSV rows</button>
             </form>
           </Disclosure>
+            </>
+          )}
 
           <Disclosure summary="Multi-Paraclete shared knowledge hub (cross-project setting)">
             <form className={styles.formStack} onSubmit={saveHubProject}>

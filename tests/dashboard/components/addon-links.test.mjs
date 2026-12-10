@@ -7,6 +7,7 @@ import { addonLabel, addonNavLinks, addonOverviewEntries } from '../../../dashbo
 test('addonLabel resolves custom labels, known labels, and title-cased fallbacks', () => {
   assert.equal(addonLabel('support_desk'), 'Support Desk');
   assert.equal(addonLabel('legal_desk'), 'Legal Desk');
+  assert.equal(addonLabel('knowledge_desk'), 'Knowledge Desk');
   assert.equal(addonLabel('finance_desk'), 'Finance Desk');
   assert.equal(addonLabel('legal_desk', { label: 'Corporate Legal' }), 'Corporate Legal');
 });

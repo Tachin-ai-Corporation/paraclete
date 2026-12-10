@@ -27,3 +27,4 @@ Workspace API clients (Drive, Calendar, Gmail, Docs, Sheets, Slides) the skills'
 | `addon-client.mjs` | Shared GCE metadata OIDC service-to-service HTTP client and `config/addons` resolver for optional co-hosted departmental portals |
 | `support-desk.mjs` | Client for the optional `paraclete-support-desk` add-on portal (`config/addons.support_desk`) |
 | `legal-desk.mjs` | Client for the optional `paraclete-legal-desk` add-on portal (`config/addons.legal_desk`) |
+| `knowledge-desk.mjs` | Client for the optional `paraclete-knowledge-desk` add-on portal (`config/addons.knowledge_desk`) |

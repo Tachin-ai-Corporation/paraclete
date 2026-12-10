@@ -4,6 +4,7 @@
 const KNOWN_LABELS = Object.freeze({
   support_desk: 'Support Desk',
   legal_desk: 'Legal Desk',
+  knowledge_desk: 'Knowledge Desk',
 });
 
 /**

@@ -38,14 +38,27 @@ export async function resolveKnowledgeStore(runtime) {
 
 export async function readCompanyKnowledge(runtime, { query = '', category = '' } = {}) {
   const { db, project } = await resolveKnowledgeStore(runtime);
-  const [sources, precedents, hits] = await Promise.all([
+  const readAddons = (targetDb) => targetDb.read(`${runtime.collections.config}/addons`).catch(() => null);
+  const [sources, precedents, hits, localAddons, hubAddons] = await Promise.all([
     listCompanySources(db, { category }),
     listCompanyPrecedents(db, { category }),
     query ? searchCompanyKnowledge(db, { query, category, limit: 12 }) : [],
+    readAddons(runtime.db),
+    project !== runtime.settings.project ? readAddons(db) : null,
   ]);
+  const kd = (hubAddons?.knowledge_desk?.installed ? hubAddons.knowledge_desk : null)
+    || (localAddons?.knowledge_desk?.installed ? localAddons.knowledge_desk : null);
+  const knowledgeDesk = kd ? {
+    installed: true,
+    url: kd.url || kd.default_url || null,
+    workerUrl: kd.worker_url || kd.api_url || null,
+    hubProject: kd.hub_project || project,
+  } : null;
+
   return {
     hubProject: project,
     localProject: runtime.settings.project,
+    knowledgeDesk,
     sources: sources.map(({ chunks: _c, ...meta }) => meta),
     precedents,
     hits,
