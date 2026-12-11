@@ -6,17 +6,24 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { createSupportDeskClient } from '../../../../agent/providers/support-desk.mjs';
+import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
+import {
+  buildScanQuery, classifyThread, resolveTeamIdentity, stripMessages,
+} from '../support-triage/support-inbox.mjs';
+import { ledgerPath, loadLedger } from '../support-triage/support-ledger.mjs';
 
 export const USAGE = [
   'Usage: desk-tickets list [--status <s1,s2>] [--inbox <id>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--full] [--url <https://...>] [--json]',
   '       desk-tickets get <ticket-id> [--url <https://...>] [--json]',
   '       desk-tickets status <ticket-id> --to <status> [--reason "<text>"] [--url <https://...>] [--json]',
   '       desk-tickets assign <ticket-id> (--to <email> | --unassign) [--url <https://...>] [--json]',
+  '       desk-tickets snapshot [--intake <address>] [--our-domain "<d1,d2>"] [--our-addresses "<a,b>"] [--days <n>] [--waiting-hours <n>] [--limit <n>] [--url <https://...>] [--json]',
 ].join('\n');
 
 const VALID_STATUSES = new Set([
   'new', 'needs_review', 'open', 'waiting_on_customer', 'reopened', 'escalated', 'resolved', 'spam_quarantine',
 ]);
+const UNTRIAGED_CHECK_STATUSES = new Set(['new', 'reopened', 'open', 'needs_review', 'escalated']);
 
 /**
  * Strips bulky draft prose and internal Firestore metadata from a ticket list row while keeping
@@ -64,6 +71,11 @@ export function parseArgs(argv) {
         to: { type: 'string' },
         reason: { type: 'string' },
         unassign: { type: 'boolean' },
+        'our-domain': { type: 'string' },
+        'our-addresses': { type: 'string' },
+        intake: { type: 'string' },
+        days: { type: 'string' },
+        'waiting-hours': { type: 'string' },
         url: { type: 'string' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -75,10 +87,41 @@ export function parseArgs(argv) {
   const { values, positionals } = parsed;
   if (values.help) return { help: true };
   const [sub, ...rest] = positionals;
-  if (!sub || !['list', 'get', 'status', 'assign'].includes(sub)) {
-    return { error: sub ? `unknown subcommand '${sub}'` : 'subcommand required (list, get, status, or assign)' };
+  if (!sub || !['list', 'get', 'status', 'assign', 'snapshot'].includes(sub)) {
+    return { error: sub ? `unknown subcommand '${sub}'` : 'subcommand required (list, get, status, assign, or snapshot)' };
   }
   const common = { sub, url: values.url || '', json: values.json === true };
+
+  if (sub === 'snapshot') {
+    if (rest.length) return { error: 'snapshot takes flags only, no positional arguments' };
+    let days = 2;
+    if (values.days !== undefined) {
+      days = Number(values.days);
+      if (!Number.isInteger(days) || days < 1 || days > 90) return { error: '--days must be 1..90' };
+    }
+    let waitingHours = 24;
+    if (values['waiting-hours'] !== undefined) {
+      waitingHours = Number(values['waiting-hours']);
+      if (!Number.isFinite(waitingHours) || waitingHours < 0) return { error: '--waiting-hours must be >= 0' };
+    }
+    let limit = 50;
+    if (values.limit !== undefined) {
+      limit = Number(values.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) return { error: '--limit must be 1..200' };
+    }
+    const intake = values.intake ? extractEmailAddress(values.intake) : '';
+    if (values.intake && !intake) return { error: '--intake must be a valid email address' };
+    const splitList = (v) => String(v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    return {
+      ...common,
+      intake,
+      ourDomains: splitList(values['our-domain']).map((d) => d.replace(/^@/, '')),
+      ourAddresses: splitList(values['our-addresses']).map(extractEmailAddress).filter(Boolean),
+      days,
+      waitingHours,
+      limit,
+    };
+  }
 
   if (sub === 'list') {
     if (rest.length) return { error: 'list takes flags only, no positional arguments' };
@@ -135,6 +178,84 @@ export async function main(argv, deps = {}) {
   try {
     const runtime = deps.runtime || (!deps.client && !args.url ? createCliRuntime({ stderr }) : null);
     const client = deps.client || createSupportDeskClient({ runtime, url: args.url, fetch: deps.fetch, getIdToken: deps.getIdToken });
+
+    if (args.sub === 'snapshot') {
+      const nowMs = (deps.now || Date.now)();
+      const checkGmail = Boolean(args.intake || deps.gmail);
+      const [policiesRes, allRes, activeRes, waitingRes, gmailScan] = await Promise.all([
+        typeof client.listPolicies === 'function' ? client.listPolicies({}) : Promise.resolve({ policies: [] }),
+        client.listTickets({ limit: 200, detail: 'compact' }),
+        client.listTickets({ status: 'new,open,needs_review,reopened,escalated', limit: 100, detail: 'compact' }),
+        client.listTickets({ status: 'waiting_on_customer', limit: 100, detail: 'compact' }),
+        (async () => {
+          if (!checkGmail) return null;
+          const gmail = deps.gmail || (runtime
+            ? createGmailClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch })
+            : null);
+          if (!gmail) return null;
+          const lFile = deps.ledgerFile || (runtime ? ledgerPath(runtime) : null);
+          const ledger = lFile ? loadLedger(lFile) : { entries: {} };
+          const identity = await resolveTeamIdentity(gmail, args);
+          const query = buildScanQuery({ intake: args.intake, days: args.days });
+          const listed = await gmail.listThreads({ query, limit: args.limit });
+          const classified = (listed.threads || []).map((t) => stripMessages(classifyThread(t, {
+            ourAddresses: identity.ourAddresses,
+            ourDomains: identity.ourDomains,
+            groupAddresses: identity.groupAddresses,
+            intake: args.intake,
+            ledgerEntries: ledger.entries,
+            nowMs,
+          })));
+          return { query, capped: Boolean(listed.capped), threads: classified };
+        })(),
+      ]);
+
+      const policies = (policiesRes?.policies || policiesRes?.items || []).map((p) => ({
+        id: p.id, name: p.name, enabled: p.enabled !== false, category: p.category || null,
+      }));
+      const enabledPolicies = policies.filter((p) => p.enabled);
+      const activeTickets = (activeRes?.tickets || []).map(compactTicketRow);
+      const waitingTickets = (waitingRes?.tickets || []).map(compactTicketRow);
+      const untriagedTickets = activeTickets.filter((t) => (
+        UNTRIAGED_CHECK_STATUSES.has(t.status) && (!t.aiTriage || t.status === 'new' || t.status === 'reopened')
+      ));
+      const waitingThresholdMs = args.waitingHours * 3_600_000;
+      const agingWaitingTickets = waitingTickets.filter((t) => {
+        const refMs = Date.parse(t.lastActionAt || t.lastMessageAt || t.createdAt || '');
+        return Number.isFinite(refMs) ? (nowMs - refMs) >= waitingThresholdMs : (Number(t.ageMs) || 0) >= waitingThresholdMs;
+      });
+
+      const knownThreadIds = new Set((allRes?.tickets || []).map((t) => t.gmailThreadId).filter(Boolean));
+      const inboxCheck = gmailScan ? {
+        query: gmailScan.query,
+        capped: gmailScan.capped,
+        scannedThreads: gmailScan.threads.length,
+        unsyncedExternalThreads: gmailScan.threads.filter((t) => t.state === 'unanswered' && !knownThreadIds.has(t.threadId)),
+        unskippedAutomatedThreads: gmailScan.threads.filter((t) => t.state === 'automated' && t.ledgerStatus !== 'skipped'),
+      } : null;
+
+      const quietQueue = activeTickets.length === 0
+        && untriagedTickets.length === 0
+        && (!inboxCheck || inboxCheck.unsyncedExternalThreads.length === 0);
+
+      const snapshot = {
+        checkedAt: new Date(nowMs).toISOString(),
+        quietQueue,
+        policiesCount: enabledPolicies.length,
+        policies: enabledPolicies,
+        counts: activeRes?.counts || allRes?.counts || {},
+        activeTickets,
+        untriagedTickets,
+        agingWaitingTickets,
+        inboxCheck,
+      };
+      if (args.json) { stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`); return 0; }
+      stdout.write(
+        `Support Desk snapshot: quiet=${snapshot.quietQueue} | active=${activeTickets.length} (untriaged=${untriagedTickets.length}) | agingWaiting(>=${args.waitingHours}h)=${agingWaitingTickets.length}`
+        + `${inboxCheck ? ` | unsyncedExternal=${inboxCheck.unsyncedExternalThreads.length}` : ''}\n`,
+      );
+      return 0;
+    }
 
     if (args.sub === 'list') {
       const data = await client.listTickets({

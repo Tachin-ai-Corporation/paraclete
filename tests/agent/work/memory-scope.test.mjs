@@ -43,11 +43,12 @@ describe('a memory mission is one pass by the memory authority', () => {
     source_meta: { effect_scope: 'memory' },
   });
 
-  it('is one checkpoint with one task, run by temporal-memory, which the fence allows', () => {
+  it('is one checkpoint with one task, run by temporal-memory on strong tier, which the fence allows', () => {
     const plan = memoryMissionPlan(mission());
     assert.equal(plan.length, 1);
     assert.equal(plan[0].tasks.length, 1);
     assert.equal(plan[0].tasks[0].agent, 'temporal-memory');
+    assert.equal(plan[0].tasks[0].tier, 'strong');
     assert.deepEqual(fenceMemoryTask({ stepType: 'standard', taskAgent: plan[0].tasks[0].agent }), { action: 'allow' });
   });
 

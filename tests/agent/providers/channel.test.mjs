@@ -61,6 +61,10 @@ describe('Address model', () => {
 describe('Chat formatting', () => {
   it('turns headings and bold-italic into bold and links into their text', () => {
     assert.equal(toGChatMarkdown('# Title\n***Note*** see [the doc](https://example.com/d)'), '*Title*\n*Note* see the doc');
+    assert.equal(
+      toGChatMarkdown('*Section*\n• *Item 1* details\n• *Item 2* details'),
+      '*Section*\n\n• *Item 1* details\n\n• *Item 2* details',
+    );
     assert.equal(toGChatMarkdown(''), '');
   });
 

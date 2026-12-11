@@ -528,7 +528,7 @@ describe('writeMemoryFile writes only the memory files', () => {
     const home = mkdtempSync(join(tmpdir(), 'mem-home-'));
     try {
       const { tools } = registry({ binDir: BIN, memory: { home, files: MEMORY_FILES, ...MEMORY_POLICY } });
-      const ok = await tools.writeMemoryFile.execute({ path: 'MEMORY.md', content: '# MEMORY\n- one active item\n' });
+      const ok = await tools.writeMemoryFile.execute({ path: 'MEMORY.md', content: '# MEMORY\n- one active item' });
       assert.match(ok.result, /Written \d+ chars to MEMORY\.md/);
       assert.equal(readFileSync(join(home, 'MEMORY.md'), 'utf8'), '# MEMORY\n- one active item\n');
       const refused = await tools.writeMemoryFile.execute({ path: 'IDENTITY.md', content: 'x' });

@@ -943,4 +943,32 @@ describe('parallel task execution and task-level tiering', () => {
       { cpNum: 2, isFinalCheckpoint: true, readOnlyCheckpoint: false },
     ]);
   });
+
+  it('skips project git checkpoint commits for memory-scoped missions and escalates temporal-memory retries to strong tier', async () => {
+    const committed = [];
+    const w = world({
+      envelope: mission({
+        project_id: 'general',
+        source_meta: { effect_scope: 'memory' },
+      }),
+      script: {
+        'temporal-memory': [broken('missed consolidation_report.md'), done('Consolidated and reported.')],
+        cerebellum: [pass()],
+      },
+      deps: {
+        artifacts: { commitAndSync: async (...args) => { committed.push(args); return { committed: true }; } },
+      },
+    });
+    const out = await w.run([{
+      instruction: 'Consolidate memory',
+      accept_criteria: 'Report written',
+      tasks: [{ agent: 'temporal-memory', task: 'Run nightly memory consolidation' }],
+    }]);
+    assert.equal(out.success, true);
+    assert.deepEqual(committed, [], 'memory-scoped missions never commit checkpoint artifacts to project repo');
+    const calls = w.agents.of('temporal-memory');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].payload._tier, undefined);
+    assert.equal(calls[1].payload._tier, 'strong', 'fast-default temporal-memory retries escalate to strong tier');
+  });
 });

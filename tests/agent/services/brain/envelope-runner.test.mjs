@@ -405,3 +405,29 @@ test('a routine read-only lookup (intent: lookup) skips prefrontal analyze and d
     await t.stop();
   }
 });
+
+test('a memory-scoped mission skips prefrontal analyze and runs consolidation on strong tier without committing project artifacts', async () => {
+  const t = await startBrain({
+    respond: organScript({
+      decisions: [{ action: 'checkpoint_plan', goal: 'Run nightly memory consolidation' }],
+      task: () => 'Consolidated MEMORY.md and wrote consolidation_report.md.',
+    }),
+  });
+  try {
+    await t.brain.init();
+    await t.db.write(`${COLLECTIONS.work}/w-mem-run`, missionDoc('w-mem-run', 'queued', {
+      project_id: 'general',
+      instruction: 'Run nightly memory consolidation',
+      source_channel: 'scheduler',
+      source_meta: { responsibility_id: 'r-memory-consolidation', effect_scope: 'memory', process_ref: 'p-memory-consolidate' },
+    }));
+    await drainRunner(t.brain, 1);
+    const doneDoc = await t.read(`${COLLECTIONS.work}/w-mem-run`);
+    assert.equal(doneDoc.status, 'complete');
+    assert.equal(t.gateway.of('prefrontal').length, 0, 'prefrontal analyze skipped for memory-scoped mission');
+    assert.equal(t.gateway.of('temporal-memory').length, 1);
+    assert.equal(t.gateway.of('temporal-memory')[0].body.tier, 'strong');
+  } finally {
+    await t.stop();
+  }
+});

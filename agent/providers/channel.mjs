@@ -167,7 +167,8 @@ export function toGChatMarkdown(text) {
     .replace(/^### (.+)$/gm, '*$1*')
     .replace(/^## (.+)$/gm, '*$1*')
     .replace(/^# (.+)$/gm, '*$1*')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/([^\n])\n(?=[ \t]*[•·]\s)/g, '$1\n\n');
 }
 
 /**

@@ -180,7 +180,10 @@ export function createGatewayServer({
     const useFastTier = tier === 'fast'
       && typeof organ.fastModel === 'string' && organ.fastModel.trim() !== ''
       && organ.fastModel !== organ.model;
-    const turnModel = useFastTier ? organ.fastModel : organ.model;
+    const useStrongTier = tier === 'strong'
+      && typeof organ.strongModel === 'string' && organ.strongModel.trim() !== ''
+      && organ.strongModel !== organ.model;
+    const turnModel = useFastTier ? organ.fastModel : (useStrongTier ? organ.strongModel : organ.model);
     const turnFallbackModel = useFastTier ? organ.model : organ.fallbackModel;
 
     // The organ's own prompt always leads: only the gateway reads organ prompts, and as the most stable
@@ -191,7 +194,8 @@ export function createGatewayServer({
     const blocks = [organ.systemPrompt, ...systemBlocks].filter(Boolean);
 
     const turnStart = now();
-    log('INFO', `#${rid} organ=${organId} model=${turnModel}${useFastTier ? ' tier=fast' : ''} msgs=${messages.length}${sessionReq?.id ? ` session=${sessionReq.id}:${sessionReq.op}` : ''}`);
+    const tierTag = useFastTier ? ' tier=fast' : (useStrongTier ? ' tier=strong' : '');
+    log('INFO', `#${rid} organ=${organId} model=${turnModel}${tierTag} msgs=${messages.length}${sessionReq?.id ? ` session=${sessionReq.id}:${sessionReq.op}` : ''}`);
 
     // Sessions are commanded by the brain. The gateway stores only messages the brain sent, never
     // model output. An excluded organ never joins a session.

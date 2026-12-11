@@ -101,18 +101,20 @@ export function createMemoryFiles({ workingMemoryFile, deepTruthsFile, hardCapCh
      */
     append(line, what = 'line') {
       if (!line) return false;
-      const size = safeRead(workingMemoryFile, 'working memory').length;
-      if (size + line.length > hardCapChars) {
-        log('INFO', `working memory is at ${size} chars; not appending the ${what} (the nightly consolidation prunes it)`);
+      const existing = safeRead(workingMemoryFile, 'working memory');
+      const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+      const toWrite = `${prefix}${line}`;
+      if (existing.length + toWrite.length > hardCapChars) {
+        log('INFO', `working memory is at ${existing.length} chars; not appending the ${what} (the nightly consolidation prunes it)`);
         return false;
       }
       try {
-        appendText(workingMemoryFile, line);
+        appendText(workingMemoryFile, toWrite);
       } catch (e) {
         log('WARN', `working memory append failed: ${e.message}`);
         return false;
       }
-      log('INFO', `working memory: appended the ${what} (${size + line.length} chars)`);
+      log('INFO', `working memory: appended the ${what} (${existing.length + toWrite.length} chars)`);
       return true;
     },
   };
@@ -183,7 +185,22 @@ export function createMemory({
 
       const entries = await coreMemory();
       const matched = selectQueryMatches(entries, terms).slice(0, 10);
-      if (matched.length) blocks.push(`## Core Memory (query: ${terms.join(' ')})\n${renderCoreMemory(matched)}`);
+      if (matched.length) {
+        blocks.push(`## Core Memory (query: ${terms.join(' ')})\n${renderCoreMemory(matched)}`);
+        if (typeof db?.patch === 'function') {
+          const recalledIso = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
+          Promise.allSettled(
+            matched.filter((e) => e?.id).map((e) => db.patch(
+              `${COLLECTIONS.coreMemory}/${e.id}`,
+              ['recallCount', 'lastRecalledAt'],
+              {
+                recallCount: { integerValue: String((Number(e.recallCount) || 0) + 1) },
+                lastRecalledAt: { stringValue: recalledIso },
+              },
+            )),
+          ).catch(() => {});
+        }
+      }
       const seen = new Set(matched.map((e) => e.id));
       const since = now - 30 * DAY_MS;
       const recent = rankCoreMemory(entries.filter((e) => Date.parse(e.createdAt || '') >= since && e.category !== 'resources'))

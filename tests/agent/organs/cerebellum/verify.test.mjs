@@ -333,8 +333,19 @@ describe('the adversarial pass', () => {
     assert.match(r.row.result, /double-count the east region/);
   });
 
-  it('an attack that returns no verdict leaves the pass standing only as met with a caveat', async () => {
-    const v = verifier([pass(), empty()]);
+  it('retries concisely when an attack returns no verdict, recovering clean pass or fail, and emits caveat only if both miss', async () => {
+    const recoveredPass = verifier([pass(), empty(), pass()]);
+    const rOk = await verifyMilestone(base(recoveredPass.callAgent, highStakes));
+    assert.equal(rOk.verdict, 'met');
+    assert.deepEqual(rOk.trail, ['first:PASS', 'attack:none', 'attack-retry:PASS']);
+    assert.match(recoveredPass.prompts[2].instruction, /one short sentence per attack/);
+
+    const recoveredFail = verifier([pass(), empty(), fail('the east table was unverified')]);
+    const rFail = await verifyMilestone(base(recoveredFail.callAgent, highStakes));
+    assert.equal(rFail.verdict, 'not_met');
+    assert.deepEqual(rFail.trail, ['first:PASS', 'attack:none', 'attack-retry:FAIL']);
+
+    const v = verifier([pass(), empty(), empty()]);
     const r = await verifyMilestone(base(v.callAgent, highStakes));
     assert.equal(r.verdict, 'met_with_caveat');
     assert.equal(r.passed, true);
@@ -342,8 +353,8 @@ describe('the adversarial pass', () => {
     assert.match(r.row.result, /^\[MILESTONE MET — WITH CAVEAT\] The adversarial check/);
   });
 
-  it('an attack whose dispatch throws is inconclusive the same way', async () => {
-    const v = verifier([pass(), new Error('timeout')]);
+  it('an attack whose dispatch throws retries once and is inconclusive if both fail', async () => {
+    const v = verifier([pass(), new Error('timeout'), empty()]);
     const r = await verifyMilestone(base(v.callAgent, highStakes));
     assert.equal(r.verdict, 'met_with_caveat');
   });
@@ -356,7 +367,7 @@ describe('the adversarial pass', () => {
   });
 
   it("keeps the verifier's own caveat alongside the adversarial one", async () => {
-    const v = verifier([pass('One field resolves at runtime.'), empty()]);
+    const v = verifier([pass('One field resolves at runtime.'), empty(), empty()]);
     const r = await verifyMilestone(base(v.callAgent, highStakes));
     assert.deepEqual(r.caveats, ['One field resolves at runtime.', CAVEATS.attackInconclusive]);
   });

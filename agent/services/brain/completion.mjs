@@ -13,6 +13,7 @@ import { replyAttachments } from '../../files/outgoing.mjs';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { toStr } from '../../providers/to-str.mjs';
 import { composeDeliverable } from '../../work/deliverable.mjs';
+import { isMemoryScoped } from '../../work/memory-scope.mjs';
 import { writeMissionRecord } from '../../work/mission-record.mjs';
 
 /** The event a mission's end fires for event responsibilities. A question is not an end. */
@@ -100,7 +101,9 @@ export function createCompletion({
       envelope.delivery_status = 'internal';
     }
 
-    if (envelope.type === 'M' && envelope.project_id && status === 'complete' && typeof missionDir === 'function') {
+    const memoryScoped = isMemoryScoped(envelope);
+
+    if (envelope.type === 'M' && envelope.project_id && status === 'complete' && !memoryScoped && typeof missionDir === 'function') {
       try {
         const record = writeMissionRecord(envelope, missionDir(envelope.id), log);
         if (record.written) {
@@ -113,7 +116,7 @@ export function createCompletion({
       }
     }
 
-    if (!skipArtifacts && envelope.type === 'M' && artifacts) {
+    if (!skipArtifacts && !memoryScoped && envelope.type === 'M' && artifacts) {
       try {
         const manifest = await artifacts.publish(envelope);
         if (manifest && manifest.kind === 'artifact_manifest') {
@@ -157,7 +160,7 @@ export function createCompletion({
     if (envelope.type === 'M' && status !== 'needs_input') {
       if (projects) {
         try { await projects.activateDependents(envelope.id); } catch (e) { log('WARN', `activateDependents failed: ${e.message}`); }
-        if (envelope.project_id) {
+        if (envelope.project_id && !memoryScoped) {
           try { await projects.checkCompletion(envelope.project_id); } catch (e) { log('WARN', `project completion check failed: ${e.message}`); }
         }
       }
@@ -176,7 +179,7 @@ export function createCompletion({
           log('WARN', `event responsibilities failed: ${e.message}`);
         }
       }
-      if (projects && envelope.project_id && envelope.context) {
+      if (projects && envelope.project_id && envelope.context && !memoryScoped) {
         try { await projects.suggestContextPromotions(envelope); } catch (e) { log('WARN', `context promotion failed: ${e.message}`); }
       }
     }

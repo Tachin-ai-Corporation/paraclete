@@ -276,6 +276,14 @@ describe('POST /v1/chat/completions', () => {
     });
     assert.equal(fbBody.model, MODELS.strong);
     assert.equal(fbBody.choices[0].message.content, 'strong fallback');
+
+    const strongGoogle = fakeGoogle([geminiText('consolidated cleanly')]);
+    let strongBody;
+    await withGateway(parts({ google: strongGoogle }), async (url) => {
+      strongBody = await (await chat(url, { model: 'brain/temporal-memory', tier: 'strong', exec: true, messages: [{ role: 'user', content: 'consolidate' }] })).json();
+    });
+    assert.equal(strongBody.model, MODELS.strong);
+    assert.equal(strongGoogle.requests[0].model, MODELS.strong.split('/')[1]);
   });
 
   it('answers 400 to an unknown organ, a body that is not JSON, and a message role it does not take', async () => {

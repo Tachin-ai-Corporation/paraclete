@@ -14,6 +14,7 @@
 
 import { ApprovalNotRaised, requesterOf } from '../../work/checkpoint-executor.mjs';
 import { rebuildFromSpine } from '../../work/checkpoint-spine.mjs';
+import { isMemoryScoped } from '../../work/memory-scope.mjs';
 import { StoreUnavailable } from '../../storage/firestore.mjs';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { smartTruncate } from '../../providers/vertex-text.mjs';
@@ -186,7 +187,8 @@ export function createEnvelopeRunner(deps) {
         ? env.memory_context
         : await memory.recall(env.instruction, { resources: env.context?.resources, contextSummary: toStr(env.context_summary).substring(0, 500) });
       const isRoutineLookup = env.intent === 'lookup' && (env.stakes || 'routine') === 'routine';
-      if (artifacts) await artifacts.initWorkspace(env.id, { projectId: isRoutineLookup ? null : env.project_id, envelope: env });
+      const memoryScoped = isMemoryScoped(env);
+      if (artifacts) await artifacts.initWorkspace(env.id, { projectId: (isRoutineLookup || memoryScoped) ? null : env.project_id, envelope: env });
 
       if (await cancelIfRequested(env)) return true;
       if (env.source_meta?.paused_approval_id) await resumeAfterApproval(env, mem);
@@ -410,11 +412,20 @@ export function createEnvelopeRunner(deps) {
       env._accumulated_context = acc.text;
 
       // ---- The Brief: the prefrontal analyzes the work once, on the first iteration ----
-      // A routine read-only lookup (`intent: 'lookup'`) skips the prefrontal analyze round-trip
-      // and starts with a deterministic 1-part reversible Brief so the cortex dispatches directly.
+      // Memory-scoped and routine lookup missions start with a deterministic 1-part Brief so
+      // they skip the extra prefrontal analyze round-trip.
       let brief = env._brief || null;
       if (!brief && iteration === 1) {
-        if (env.intent === 'lookup' && (env.stakes || 'routine') === 'routine') {
+        if (isMemoryScoped(env)) {
+          brief = {
+            objective: toStr(env.instruction),
+            parts: [{ id: 'p1', summary: toStr(env.instruction), risk: 'mutating', load_bearing: false }],
+            process_match: env.source_meta?.process_ref || null,
+            premise: 'sound',
+          };
+          env._brief = brief;
+          log('INFO', `Brief: 1 parts (memory-scope fast-path), process_match=${brief.process_match || 'none'}`);
+        } else if (env.intent === 'lookup' && (env.stakes || 'routine') === 'routine') {
           brief = {
             objective: toStr(env.instruction),
             parts: [{ id: 'p1', summary: toStr(env.instruction), risk: 'none', load_bearing: false }],

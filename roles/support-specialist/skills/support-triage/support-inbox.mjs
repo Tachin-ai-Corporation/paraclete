@@ -497,7 +497,7 @@ export function parseArgs(argv) {
   };
 }
 
-async function resolveTeamIdentity(gmail, opts) {
+export async function resolveTeamIdentity(gmail, opts = {}) {
   const ourAddresses = new Set(opts.ourAddresses || []);
   const ourDomains = new Set(opts.ourDomains || []);
   const groupAddresses = new Set();
@@ -532,7 +532,7 @@ async function resolveTeamIdentity(gmail, opts) {
   return { ourAddresses, ourDomains, groupAddresses };
 }
 
-function buildScanQuery({ query, intake, days }) {
+export function buildScanQuery({ query, intake, days }) {
   let q = query || (intake ? `(to:${intake} OR cc:${intake})` : 'in:inbox');
   if (days && !/\b(newer_than|after):/i.test(q)) q = `${q} newer_than:${days}d`;
   return q.trim();
@@ -547,7 +547,7 @@ function sortClassifiedThreads(threads) {
   });
 }
 
-function stripMessages(t) {
+export function stripMessages(t) {
   const { messages, ...summary } = t;
   return summary;
 }
