@@ -84,6 +84,19 @@ describe('knowledge-desk skill CLIs', () => {
     assert.equal(calls[2][1].sanitizedProposal.category, 'privacy');
     assert.equal(calls[3][2].category, 'security');
     assert.equal(calls[4][1].stageReview, true);
+
+    const stageCalls = [];
+    const ownerCleanClient = { stageReview: async (b) => { stageCalls.push(b); return { ok: true, review: { id: 'rev_2' } }; } };
+    assert.equal(await stageMain([
+      'create',
+      '--submission-id', 'sub_2',
+      '--action-type', 'publish_pulse_update',
+      '--title', 'Clean Owner Test',
+      '--summary', 'Ensures placeholder redacted ownerEmail is stripped.',
+      '--proposal-json', '{"ownerEmail":"[redacted-email]","abstract":"Clean abstract"}',
+      '--json',
+    ], { ...captureIo(), client: ownerCleanClient }), 0);
+    assert.equal(stageCalls[0].sanitizedProposal.ownerEmail, '');
   });
 
   test('kb-desk-engage due, send, and collect dispatch peer check-ins cleanly', async () => {

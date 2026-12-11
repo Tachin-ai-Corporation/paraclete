@@ -184,6 +184,25 @@ test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub an
     ], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
     assert.equal(ingested.at(-1).driveUrl, 'drive_spec_99');
     assert.equal(ingested.at(-1).engagementId, 'eng_77');
+
+    // kb-precedent resolves Hub project from config/addons even without company_knowledge_project in settings
+    const hubProjectsSeen = [];
+    const addonsHubDb = {
+      forProject(pid) {
+        hubProjectsSeen.push(pid);
+        return this;
+      },
+      async read(p) {
+        if (p === 'config/settings') return {};
+        if (p === 'config/addons') return { knowledge_desk: { installed: true, hub_project: 'hub-addons-proj' } };
+        return null;
+      },
+      async query() { return []; },
+    };
+    const addonsRuntime = { ...runtime, db: addonsHubDb };
+    out = makeStream();
+    assert.equal(await kbPrecedentMain(['list', '--json'], { runtime: addonsRuntime, stdout: out, stderr: err }), 0);
+    assert.equal(hubProjectsSeen[0], 'hub-addons-proj');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

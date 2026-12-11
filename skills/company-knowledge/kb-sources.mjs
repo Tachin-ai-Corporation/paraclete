@@ -114,7 +114,10 @@ export async function main(argv, deps = {}) {
     if (args.sub === 'get') {
       const src = await getCompanySource(kbDb, args.id);
       if (!src) { stderr.write(`kb-sources: source '${args.id}' not found\n`); return 1; }
-      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}\n\n${(src.chunks || []).map((c) => `## ${c.section}\n${c.text}`).join('\n\n')}`}\n`);
+      const notesBlock = Array.isArray(src.notes) && src.notes.length
+        ? `\n\n## Reviewer Notes (${src.notes.length})\n${src.notes.map((n) => `- [${n.authorName || n.authorEmail || 'reviewer'}]: ${n.text}`).join('\n')}`
+        : '';
+      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}\n\n${(src.chunks || []).map((c) => `## ${c.section}\n${c.text}`).join('\n\n')}${notesBlock}`}\n`);
       return 0;
     }
 

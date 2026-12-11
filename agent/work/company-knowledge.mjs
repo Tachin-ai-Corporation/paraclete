@@ -365,6 +365,7 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
     status: input.status || 'active',
     freshnessDays: Number(input.freshnessDays) > 0 ? Number(input.freshnessDays) : (existing?.freshnessDays || defaultFresh),
     tags: Array.isArray(input.tags) ? input.tags.map(String) : (existing?.tags || []),
+    notes: Array.isArray(input.notes) ? input.notes : (existing?.notes || []),
     summary: input.summary !== undefined ? String(input.summary) : abstracted.summary,
     abstract: input.abstract !== undefined ? String(input.abstract) : (abstracted.abstract || abstracted.summary),
     keyFacts: Array.isArray(input.keyFacts) && input.keyFacts.length ? input.keyFacts : abstracted.keyFacts,
@@ -396,6 +397,8 @@ export async function getCompanySource(db, id, { now = Date.now } = {}) {
     abstract: doc.abstract || doc.summary || '',
     keyFacts: Array.isArray(doc.keyFacts) ? doc.keyFacts : [],
     keywords: Array.isArray(doc.keywords) ? doc.keywords : [],
+    notes: Array.isArray(doc.notes) ? doc.notes : [],
+    noteCount: Array.isArray(doc.notes) ? doc.notes.length : 0,
     ...evaluateSourceFreshness({ ...doc, knowledgeLayer }, resolveNowMs(now)),
   };
 }
@@ -416,6 +419,8 @@ export async function listCompanySources(db, { category = '', kind = '', layer =
         abstract: r.abstract || r.summary || '',
         keyFacts: Array.isArray(r.keyFacts) ? r.keyFacts : [],
         keywords: Array.isArray(r.keywords) ? r.keywords : [],
+        notes: Array.isArray(r.notes) ? r.notes : [],
+        noteCount: Array.isArray(r.notes) ? r.notes.length : 0,
         ...evaluateSourceFreshness({ ...r, knowledgeLayer }, nowMs),
       };
     })
@@ -467,6 +472,7 @@ export async function upsertCompanyPrecedent(db, input = {}, { now = Date.now } 
     approvedBy: String(input.approvedBy || existing?.approvedBy || 'system'),
     verifiedAt: input.verifiedAt || nowIso,
     tags: Array.isArray(input.tags) ? input.tags.map(String) : (existing?.tags || []),
+    notes: Array.isArray(input.notes) ? input.notes : (existing?.notes || []),
     status: input.status || 'active',
     isSimulation: Boolean(input.isSimulation ?? existing?.isSimulation),
     createdAt: existing?.createdAt || nowIso,
@@ -482,7 +488,12 @@ export async function listCompanyPrecedents(db, { category = '', includeRetired 
   return rows
     .filter((r) => (includeRetired || r.status !== 'retired'))
     .filter((r) => (!normCat || normalizeCategory(r.category, 'general') === normCat))
-    .map((r) => ({ ...r, knowledgeLayer: 'core' }))
+    .map((r) => ({
+      ...r,
+      knowledgeLayer: 'core',
+      notes: Array.isArray(r.notes) ? r.notes : [],
+      noteCount: Array.isArray(r.notes) ? r.notes.length : 0,
+    }))
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
@@ -546,8 +557,9 @@ export async function searchCompanyKnowledge(db, {
   const hits = [];
 
   for (const p of precedents) {
+    const pNotesText = (p.notes || []).map((n) => n.text).join(' ');
     const titleScore = scoreTextOverlap(`${p.topic} ${p.question} ${(p.tags || []).join(' ')}`, terms, fullLower) * 2.0;
-    const answerScore = scoreTextOverlap(`${p.approvedAnswer} ${p.fallbackPosition}`, terms, fullLower);
+    const answerScore = scoreTextOverlap(`${p.approvedAnswer} ${p.fallbackPosition} ${pNotesText}`, terms, fullLower);
     const total = terms.length === 0 ? 1 : titleScore + answerScore;
     if (terms.length > 0 && total <= 0) continue;
     hits.push({
@@ -571,6 +583,8 @@ export async function searchCompanyKnowledge(db, {
       fallbackPosition: p.fallbackPosition || '',
       sourceDocIds: p.sourceDocIds || [],
       sourceRef: p.sourceRef || '',
+      notes: Array.isArray(p.notes) ? p.notes : [],
+      noteCount: Array.isArray(p.notes) ? p.notes.length : 0,
     });
   }
 
@@ -579,7 +593,8 @@ export async function searchCompanyKnowledge(db, {
     if (freshOnly && s.isStale) continue;
     const titleWeight = scoreTextOverlap(s.title, terms, fullLower) * 2.0;
     const metaWeight = scoreTextOverlap(`${(s.tags || []).join(' ')} ${(s.keywords || []).join(' ')} ${(s.headings || []).join(' ')}`, terms, fullLower) * 1.2;
-    const abstractWeight = scoreTextOverlap(`${s.abstract || s.summary} ${(s.keyFacts || []).join(' ')}`, terms, fullLower) * 1.1;
+    const sNotesText = (s.notes || []).map((n) => n.text).join(' ');
+    const abstractWeight = scoreTextOverlap(`${s.abstract || s.summary} ${(s.keyFacts || []).join(' ')} ${sNotesText}`, terms, fullLower) * 1.1;
     let bestChunk = { section: s.headings?.[0] || 'Summary', text: s.abstract || s.summary || '' };
     let bestChunkScore = 0;
     for (const chunk of s.chunks || []) {
@@ -622,6 +637,8 @@ export async function searchCompanyKnowledge(db, {
       fallbackPosition: '',
       sourceDocIds: s.driveId ? [s.driveId] : [],
       sourceRef: s.driveId ? `drive:${s.driveId}` : s.id,
+      notes: Array.isArray(s.notes) ? s.notes : [],
+      noteCount: Array.isArray(s.notes) ? s.notes.length : 0,
     });
   }
 
@@ -640,7 +657,8 @@ export function renderKnowledgeRecallBlock(hits, { maxChars = 1800 } = {}) {
     const badge = h.hitType === 'precedent'
       ? `CORE·PRECEDENT(${h.category}, approved=${h.approvedBy || 'curator'}${h.sourceRef ? `, ref=${h.sourceRef}` : ''})`
       : `${layerTag}·SOURCE(${h.category}${h.driveId ? `, drive=${h.driveId}` : ''}${h.isStale ? `, STALE ${h.ageDays}d` : ''})`;
-    const line = `- [${badge}] ${h.title}${h.section && h.hitType === 'source' ? ` (${h.section})` : ''}: ${String(h.hitType === 'precedent' ? (h.snippet || h.abstract) : (h.abstract || h.snippet) || '').replace(/\s+/g, ' ').slice(0, 320)}`;
+    const noteText = Array.isArray(h.notes) && h.notes.length > 0 ? ` | Note: ${String(h.notes[h.notes.length - 1].text || '').replace(/\s+/g, ' ').slice(0, 100)}` : '';
+    const line = `- [${badge}] ${h.title}${h.section && h.hitType === 'source' ? ` (${h.section})` : ''}: ${String(h.hitType === 'precedent' ? (h.snippet || h.abstract) : (h.abstract || h.snippet) || '').replace(/\s+/g, ' ').slice(0, 320)}${noteText}`;
     if (len + line.length + 1 > maxChars) break;
     lines.push(line);
     len += line.length + 1;
