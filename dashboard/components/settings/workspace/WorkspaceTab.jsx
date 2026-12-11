@@ -7,9 +7,11 @@
 //      enter its address;
 //   2. grant domain-wide delegation: the signer's client ID and the scope list, each with a copy
 //      button, and a link to the Admin console's page for them (GET /api/workspace/setup);
-//   3. set up Google Chat: the project's Chat app record, which Google requires even of a user's
-//      token (a link to the Cloud console page; agent/auth/workspace-scopes.mjs chatAppPage), and a
-//      first space with a mention of the agent, before which Chat lists no conversations for a new user;
+//   3. set up Google Chat: the project's Chat app record (App name, Avatar URL, Description, and
+//      turning Enable interactive features off before clicking Save), which Google requires even of
+//      a user's token (a link to the Cloud console page; agent/auth/workspace-scopes.mjs
+//      chatAppPage), and a first space with a mention of the agent, before which Chat lists no
+//      conversations for a new user;
 //   4. Test: the workspace_check command, which runs on the VM as the agent and reports each API with
 //      the one thing to change when it failed;
 //   5. Save: the set_workspace_account command, once a test of that address passed (or, after a
@@ -179,6 +181,67 @@ function DelegationSnippet({ setup }) {
         <>
           <dt>Admin console</dt>
           <dd><External href={setup.links.delegation}>Open domain-wide delegation</External></dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
+function ChatAppSnippet({ setup }) {
+  const chatApp = setup?.chat_app;
+  const chatUrl = chatApp?.url || setup?.links?.chat_app;
+  if (!chatApp && !chatUrl) return null;
+  return (
+    <dl className={settingsStyles.facts}>
+      {chatApp?.app_name && (
+        <>
+          <dt>App name</dt>
+          <dd>
+            <span className={styles.copyLine}>
+              <code>{chatApp.app_name}</code>
+              <CopyButton text={chatApp.app_name} />
+            </span>
+            <span className={`muted ${settingsStyles.sub}`}>3–25 characters (not shown to people in Chat).</span>
+          </dd>
+        </>
+      )}
+      {chatApp?.avatar_url && (
+        <>
+          <dt>Avatar URL</dt>
+          <dd>
+            <span className={styles.copyLine}>
+              <code className={styles.scopes}>{chatApp.avatar_url}</code>
+              <CopyButton text={chatApp.avatar_url} />
+            </span>
+            <span className={`muted ${settingsStyles.sub}`}>
+              Required by Google&apos;s form; use this public Google placeholder PNG or any public HTTPS image URL.
+            </span>
+          </dd>
+        </>
+      )}
+      {chatApp?.description && (
+        <>
+          <dt>Description</dt>
+          <dd>
+            <span className={styles.copyLine}>
+              <code>{chatApp.description}</code>
+              <CopyButton text={chatApp.description} />
+            </span>
+            <span className={`muted ${settingsStyles.sub}`}>1–40 characters.</span>
+          </dd>
+        </>
+      )}
+      <dt>Interactive features</dt>
+      <dd>
+        <strong>Turn off <code>Enable interactive features</code></strong>
+        <span className={`muted ${settingsStyles.sub}`}>
+          Uncheck or toggle off Enable interactive features under Functionality (so no App URL or endpoint is needed), then click Save at the bottom of the page.
+        </span>
+      </dd>
+      {chatUrl && (
+        <>
+          <dt>Cloud console</dt>
+          <dd><External href={chatUrl}>Open the Chat API configuration</External></dd>
         </>
       )}
     </dl>
@@ -405,6 +468,7 @@ function Recorded({ workspace, setup, check, onChange, onRemove, busy }) {
   const { account } = workspace;
   const latest = check.result?.account === account.account ? check.result : workspace.last_check?.account === account.account ? workspace.last_check : null;
   const needsScopeUpdate = Array.isArray(latest?.missing_scopes) && latest.missing_scopes.length > 0;
+  const chatFailed = Boolean((latest?.apis || []).find((a) => a.api === 'chat' && !a.ok));
   return (
     <section className="card stack">
       <div className={styles.recordedHead}>
@@ -442,6 +506,10 @@ function Recorded({ workspace, setup, check, onChange, onRemove, busy }) {
           <DelegationSnippet setup={setup} />
         </div>
       )}
+      <details open={chatFailed}>
+        <summary className="muted">Google Chat API configuration details (App name, Avatar URL &amp; settings)</summary>
+        <ChatAppSnippet setup={setup} />
+      </details>
       <McpCard setup={setup} />
     </section>
   );
@@ -522,11 +590,14 @@ function Wizard({ workspace, setup, setupError, check, save, onSave, onCancel, b
 
       <Step number={3} title="Set up Google Chat" state={states.chat}>
         <p>
-          Google requires a Chat app record of this Google Cloud project before Chat answers the agent. In the Cloud console,
-          open the Chat API's Configuration page, enter an app name and a description, turn Interactive features
-          off, and Save. Nobody sees this record: the agent is a person in Chat, not an app.
+          Google requires a one-time Chat app configuration record in this Google Cloud project before the Chat API answers
+          the agent (nobody sees this app card in Chat—the agent is a person using its Workspace account, not a Chat app).
+          Open the Chat API&apos;s <strong>Configuration</strong> tab, fill in <strong>App name</strong>,{' '}
+          <strong>Avatar URL</strong>, and <strong>Description</strong>, turn <strong>Enable interactive features</strong>{' '}
+          off, and click <strong>Save</strong>.
         </p>
-        {links.chat_app && <External href={links.chat_app}>Open the Chat API configuration</External>}
+        {!setup && !setupError && <p className="muted">Loading…</p>}
+        <ChatAppSnippet setup={setup} />
         <p>
           Then, in Google Chat, add the agent to a space and @mention it. Chat lists a new user's conversations only
           once someone has written to it; the agent reads messages from up to an hour before it first comes online, so

@@ -136,7 +136,10 @@ test('an API off in the project, a Chat app not configured and Gmail off for the
   assert.ok(apis.sheets.fix.includes(`https://console.cloud.google.com/apis/library/sheets.googleapis.com?project=${PROJECT}`));
   assert.match(apis.chat.fix, /needs a Chat app record/);
   assert.ok(apis.chat.fix.includes(`chat.googleapis.com/hangouts-chat?project=${PROJECT}`));
-  assert.match(apis.chat.fix, /turn Interactive features off/);
+  assert.match(apis.chat.fix, /Avatar URL/);
+  assert.match(apis.chat.fix, /quickstart-app-avatar\.png/);
+  assert.match(apis.chat.fix, /turn Enable interactive features off/);
+  assert.match(apis.chat.fix, /Save/);
   assert.match(apis.gmail.fix, /Gmail is off for agent@example\.com/);
   assert.match(apis.calendar.fix, /Google Calendar is on for the user's organizational unit/);
   assert.match(apis.drive.fix, /Run Test again in a minute/);
@@ -167,6 +170,8 @@ test("Chat's bare permission denied, when Chat refuses the token too, names the 
   assert.equal(apis.chat.ok, false);
   assert.equal(apis.chat.pending, undefined);
   assert.ok(apis.chat.fix.includes(`chat.googleapis.com/hangouts-chat?project=${PROJECT}`));
+  assert.match(apis.chat.fix, /Avatar URL/);
+  assert.match(apis.chat.fix, /turn Enable interactive features off/);
   assert.ok(apis.chat.fix.indexOf('Chat app record') < apis.chat.fix.indexOf('organizational unit'), 'the project first, then the user');
   assert.equal(apis.drive.ok, true, 'the other APIs are unaffected');
 });

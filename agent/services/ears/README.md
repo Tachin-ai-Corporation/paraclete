@@ -34,7 +34,7 @@ Not here: classifying what came in (the brain), replying (the mouth), the Addres
 - A Chat app record in the project. Google requires one of the project that calls the Chat API, also
   for calls made as a user, as the agent's are; Chat's refusals then say only "permission denied".
   Google has no API to write it, so an admin saves it once in the Cloud console
-  (the wizard's step 3 links to the page): an app name, a description, Interactive features off.
+  (the wizard's step 3 links to the page): an app name, an avatar URL and a description, with Enable interactive features turned off, then Save.
   Nobody sees it. The agent is still a person in Chat, not a Chat app: people find it the way they
   find a colleague.
 - A first space. Google Chat lists no spaces for a user nobody has written to: until someone adds

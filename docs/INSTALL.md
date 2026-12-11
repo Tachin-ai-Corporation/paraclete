@@ -180,7 +180,7 @@ as its owner.
 |---|---|---|
 | 1. Create the agent's user | Google Admin console | Directory, Users, Add new user. Give it a license that includes Google Chat, Drive, Docs, Sheets, Slides, Calendar and Gmail. Enter its address in the dashboard; it suggests one |
 | 2. Grant domain-wide delegation | Google Admin console | Security, Access and data control, API controls, Manage domain-wide delegation, Add new. Paste the client ID and the scopes the dashboard shows (each has a copy button), then Authorize. A new entry can take a few minutes to apply |
-| 3. Set up Google Chat | Google Cloud console, then Google Chat | Open the Chat API's configuration page (the dashboard links to it), enter an app name and a description, turn Interactive features off, and Save. Then add the agent's user to a Chat space and @mention it |
+| 3. Set up Google Chat | Google Cloud console, then Google Chat | Open the Chat API's configuration page (the dashboard links to it), paste the **App name**, **Avatar URL** and **Description** shown in the wizard (each has a copy button), turn **Enable interactive features** off, and click **Save**. Then add the agent's user to a Chat space and @mention it |
 | 4. Test | Dashboard | Asks Google, as the agent, for access to each API, and makes one read-only call with each. Each API shows whether it works and, when it failed, what to change |
 | 5. Save | Dashboard | Offered once a test of that address passed. When only APIs other than Drive failed, it offers **Save anyway**, after a warning. Records the address as the agent's account; its services restart, which takes a few seconds |
 

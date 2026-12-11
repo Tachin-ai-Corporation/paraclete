@@ -124,15 +124,55 @@ export function scopeName(scope) {
 
 /**
  * The Cloud console page where the project's Chat app is configured. Google requires a Chat app
- * record (a name and a description; interactive features off) of the project that calls the Chat API,
- * also for calls made as a user, as the agent's are. Nobody sees the record: the agent is a person in
- * Chat, not an app. Google has no API to write it, so an admin saves it on this page.
+ * record (App name, Avatar URL, and Description, with Enable interactive features turned off, then
+ * Save) on the project that calls the Chat API, including calls made as a user. Nobody sees the
+ * record: the agent is a person in Chat, not an app. Google has no API to write it, so an admin
+ * saves it once on this page.
  *
  * @param {string} project
  * @returns {string}
  */
 export function chatAppPage(project) {
   return `https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=${encodeURIComponent(project)}`;
+}
+
+/** Public HTTPS placeholder PNG Google documents for the Chat API Avatar URL field. */
+export const CHAT_APP_AVATAR_URL = 'https://developers.google.com/chat/images/quickstart-app-avatar.png';
+
+/** Default short description for the Chat API Configuration form (within Google's 1-40 character limit). */
+export const CHAT_APP_DESCRIPTION = 'Paraclete Workspace Chat access';
+
+/**
+ * Formats an agent name into a valid Google Chat API App name (3-25 characters).
+ *
+ * @param {string} [agentName='Paraclete']
+ * @returns {string}
+ */
+export function chatAppName(agentName = 'Paraclete') {
+  const clean = String(agentName ?? '').replace(/\s+/g, ' ').trim();
+  if (clean.length >= 3 && clean.length <= 25) return clean;
+  if (clean.length > 25) {
+    const cut = clean.slice(0, 25);
+    const lastSpace = cut.lastIndexOf(' ');
+    const bounded = (lastSpace >= 3 ? cut.slice(0, lastSpace) : cut).trim();
+    return bounded.length >= 3 ? bounded : 'Paraclete';
+  }
+  return 'Paraclete';
+}
+
+/**
+ * Recommended field values for the Cloud console Google Chat API Configuration page.
+ *
+ * @param {string} [agentName='Paraclete']
+ * @returns {{app_name: string, avatar_url: string, description: string, interactive_features: false}}
+ */
+export function chatAppConfig(agentName = 'Paraclete') {
+  return Object.freeze({
+    app_name: chatAppName(agentName),
+    avatar_url: CHAT_APP_AVATAR_URL,
+    description: CHAT_APP_DESCRIPTION,
+    interactive_features: false,
+  });
 }
 
 /**
