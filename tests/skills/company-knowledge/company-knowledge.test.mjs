@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { main as kbSearchMain } from '../../../skills/company-knowledge/kb-search.mjs';
 import { main as kbSourcesMain } from '../../../skills/company-knowledge/kb-sources.mjs';
 import { main as kbPrecedentMain } from '../../../skills/company-knowledge/kb-precedent.mjs';
 import { main as kbSyncMain } from '../../../skills/company-knowledge/kb-sync.mjs';
+import { main as kbStatusMain } from '../../../skills/company-knowledge/kb-status.mjs';
+import { main as kbBrowseMain } from '../../../skills/company-knowledge/kb-browse.mjs';
+import { main as kbSubmitMain } from '../../../skills/company-knowledge/kb-submit.mjs';
+import { main as kbFeedInboxMain } from '../../../skills/company-knowledge/kb-feed-inbox.mjs';
+import { main as kbRequestsMain } from '../../../skills/company-knowledge/kb-requests.mjs';
 
 function makeStream() {
   let out = '';
@@ -62,4 +70,121 @@ test('company-knowledge CLIs add, search, list, sync, and retire cleanly', async
   out = makeStream();
   assert.equal(await kbSyncMain(['--help'], { stdout: out, stderr: err }), 0);
   assert.match(out.text(), /kb-sync/);
+});
+
+test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub and local fallback', async () => {
+  const kbDb = makeFakeDb();
+  const dir = mkdtempSync(join(tmpdir(), 'kb-skill-'));
+  try {
+    const runtime = {
+      instance: { project: 'your-gcp-project', agent_name: 'SupportAgent', role: 'support-specialist' },
+      collections: { config: 'config' },
+      identity: { email: 'support@example.com' },
+      paths: { data: { root: dir } },
+      db: kbDb,
+    };
+
+    const ingested = [];
+    const fakeHubClient = {
+      getOverview: async () => ({ org: { projectId: 'your-gcp-project' }, counts: { coreSources: 1, pulseUpdates: 2, activePrecedents: 1 } }),
+      getCategories: async () => ({ categories: [{ id: 'customer', label: 'Customer', counts: { coreSources: 1, pulseUpdates: 2, precedents: 1, stale: 0 } }] }),
+      searchKnowledge: async () => ({ hits: [{ hitType: 'source', knowledgeLayer: 'pulse', id: 's1', category: 'customer', title: 'SSO Launch', abstract: 'EU SSO live' }] }),
+      ingestFeederItem: async (item) => {
+        ingested.push(item);
+        return { submission: { id: 'sub_1', submissionNumber: 'KB-SUB-1', status: 'pending_agent' } };
+      },
+    };
+
+    // Standalone Firestore fallback for kb-submit and kb-browse
+    let out = makeStream();
+    let err = makeStream();
+    assert.equal(await kbSubmitMain(
+      ['--title', 'Weekly Support Pulse', '--text', 'Escalations dropped 20% this week.', '--category', 'customer', '--layer', 'pulse', '--json'],
+      { runtime, kbDb, stdout: out, stderr: err },
+    ), 0);
+    assert.equal(JSON.parse(out.text()).mode, 'firestore-local');
+
+    out = makeStream();
+    assert.equal(await kbBrowseMain(['--layer', 'pulse', '--category', 'customer', '--json'], { runtime, kbDb, stdout: out, stderr: err }), 0);
+    assert.equal(JSON.parse(out.text()).count, 1);
+
+    // Hub mode via fakeClient
+    await kbDb.write('config/addons', {
+      knowledge_desk: { installed: true, worker_url: 'https://kb-worker.example.com', url: 'https://kb.example.com' },
+    });
+    out = makeStream();
+    assert.equal(await kbStatusMain(['--json'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(JSON.parse(out.text()).mode, 'knowledge-desk-hub');
+
+    const fakeGmail = {
+      account: 'support@example.com',
+      search: async () => ({ messages: [{ id: 'm1' }] }),
+      getMessage: async () => ({
+        id: 'm1',
+        from: 'partner@example.com',
+        subject: 'SOC 2 Renewal Update',
+        date: '2026-12-10T10:00:00Z',
+        text: 'Renewal completed cleanly.',
+        attachments: [{ index: 1, filename: 'notes.txt', mimeType: 'text/plain', size: 24 }],
+      }),
+      getAttachment: async () => Buffer.from('Attachment detail: Valid through Dec 2027.', 'utf8'),
+    };
+    out = makeStream();
+    assert.equal(await kbFeedInboxMain(
+      ['--days', '7', '--category', 'security', '--layer', 'pulse', '--include-attachments', '--json'],
+      { runtime, gmail: fakeGmail, client: fakeHubClient, stdout: out, stderr: err },
+    ), 0);
+    const feedRes = JSON.parse(out.text());
+    assert.equal(feedRes.fedCount, 1);
+    assert.equal(ingested.length, 1);
+    assert.match(ingested[0].content, /Valid through Dec 2027/);
+
+    // Second run deduplicates m1
+    out = makeStream();
+    assert.equal(await kbFeedInboxMain(
+      ['--days', '7', '--category', 'security', '--json'],
+      { runtime, gmail: fakeGmail, client: fakeHubClient, stdout: out, stderr: err },
+    ), 0);
+    assert.equal(JSON.parse(out.text()).fedCount, 0);
+
+    // kb-requests list and respond (plus upgraded kb-submit with --rationale & --engagement-id)
+    const engagementReplies = [];
+    fakeHubClient.listEngagements = async (q) => ({ engagements: [{ id: 'eng_77', status: q.status, topic: 'Product Changes', createdAt: '2026-12-10T10:00:00Z' }] });
+    fakeHubClient.respondEngagement = async (id, body) => {
+      engagementReplies.push({ id, body });
+      return { ok: true, servedCount: body.nothingNew ? 0 : (body.items?.length || 0), submissions: [{ id: 'sub_eng_1', submissionNumber: 'KB-SUB-201' }] };
+    };
+
+    out = makeStream();
+    assert.equal(await kbRequestsMain(['list', '--json'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(JSON.parse(out.text()).engagements[0].id, 'eng_77');
+
+    out = makeStream();
+    assert.equal(await kbRequestsMain([
+      'respond', 'eng_77',
+      '--title', 'SSO Rate Limit Update',
+      '--text', 'Increased SSO callback burst quota to 500 req/s.',
+      '--category', 'product',
+      '--layer', 'pulse',
+      '--rationale', 'Prevented customer timeouts.',
+      '--json',
+    ], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(engagementReplies[0].id, 'eng_77');
+    assert.equal(engagementReplies[0].body.items[0].rationale, 'Prevented customer timeouts.');
+
+    out = makeStream();
+    assert.equal(await kbSubmitMain([
+      '--title', 'Architecture Drive Spec',
+      '--drive', 'drive_spec_99',
+      '--category', 'product',
+      '--layer', 'core',
+      '--rationale', 'Canonical v2 architecture reference.',
+      '--engagement-id', 'eng_77',
+      '--json',
+    ], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(ingested.at(-1).driveUrl, 'drive_spec_99');
+    assert.equal(ingested.at(-1).engagementId, 'eng_77');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

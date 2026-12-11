@@ -1,21 +1,38 @@
-// agent/work/company-knowledge.mjs: shared company source documents (product, security posture,
-// playbooks, policies) and approved Q&A precedents stored in root Firestore collections so every
-// Paraclete role, brain organ, CLI skill, and co-hosted Desk add-on shares live grounded context.
-// Pure helpers here handle chunking, CSV/Q&A parsing, PII sanitization, freshness, and hybrid
-// ranking; Drive API fetching lives in agent/work/company-knowledge-sync.mjs.
+// agent/work/company-knowledge.mjs: shared company source documents (Core Canon & Live Pulse)
+// and approved Q&A precedents stored in root Firestore collections so every Paraclete role, brain
+// organ, CLI skill, and co-hosted Desk add-on shares live grounded context.
+// Pure helpers here handle layer/category normalization, deterministic document abstraction
+// (`abstract`, `keyFacts`, `keywords`), chunking, CSV/Q&A parsing, PII sanitization, freshness,
+// and hybrid ranking; Drive API fetching lives in agent/work/company-knowledge-sync.mjs.
 
 import { createHash } from 'node:crypto';
 import { COLLECTIONS } from '../storage/collections.mjs';
 
+export const KNOWLEDGE_LAYERS = Object.freeze(['core', 'pulse']);
+
 export const KNOWLEDGE_CATEGORIES = Object.freeze([
+  'strategy',
   'product',
   'security',
   'privacy',
   'legal',
+  'customer',
   'finance',
   'operations',
   'general',
 ]);
+
+export const KNOWLEDGE_TAXONOMY = Object.freeze({
+  strategy: Object.freeze({ id: 'strategy', label: 'Company & Strategy', coreFreshnessDays: 90, pulseFreshnessDays: 21 }),
+  product: Object.freeze({ id: 'product', label: 'Product & Engineering', coreFreshnessDays: 90, pulseFreshnessDays: 21 }),
+  security: Object.freeze({ id: 'security', label: 'Security & Trust', coreFreshnessDays: 60, pulseFreshnessDays: 14 }),
+  privacy: Object.freeze({ id: 'privacy', label: 'Privacy & Data Governance', coreFreshnessDays: 90, pulseFreshnessDays: 30 }),
+  legal: Object.freeze({ id: 'legal', label: 'Legal & Commercial', coreFreshnessDays: 90, pulseFreshnessDays: 30 }),
+  customer: Object.freeze({ id: 'customer', label: 'Customer & Support', coreFreshnessDays: 60, pulseFreshnessDays: 14 }),
+  finance: Object.freeze({ id: 'finance', label: 'Finance & Procurement', coreFreshnessDays: 90, pulseFreshnessDays: 30 }),
+  operations: Object.freeze({ id: 'operations', label: 'Operations & People', coreFreshnessDays: 90, pulseFreshnessDays: 21 }),
+  general: Object.freeze({ id: 'general', label: 'General Reference', coreFreshnessDays: 90, pulseFreshnessDays: 30 }),
+});
 
 export const SOURCE_KINDS = Object.freeze([
   'drive_folder',
@@ -23,7 +40,11 @@ export const SOURCE_KINDS = Object.freeze([
   'drive_sheet',
   'drive_slides',
   'drive_file',
+  'email_thread',
+  'uploaded_file',
+  'agent_signal',
   'manual_doc',
+  'url_ref',
 ]);
 
 export const DEFAULT_FRESHNESS_DAYS = 180;
@@ -31,23 +52,47 @@ const DAY_MS = 86_400_000;
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'are', 'was', 'were', 'have',
   'has', 'had', 'not', 'but', 'can', 'will', 'all', 'any', 'our', 'about', 'what', 'when',
-  'where', 'how', 'please', 'does', 'into', 'they', 'their', 'which', 'also', 'than',
+  'where', 'how', 'please', 'does', 'into', 'they', 'their', 'which', 'also', 'than', 'only',
+  'been', 'being', 'more', 'most', 'such', 'other', 'each', 'very', 'some', 'just', 'then',
 ]);
 
 function sha256(text) {
   return createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
 
+export function normalizeLayer(layer, fallback = 'core') {
+  const raw = String(layer || '').trim().toLowerCase();
+  if (raw === 'pulse' || raw === 'live' || raw === 'current' || raw === 'updates' || raw === 'stream') return 'pulse';
+  if (raw === 'core' || raw === 'canon' || raw === 'internal' || raw === 'reference' || raw === 'static') return 'core';
+  return fallback === 'pulse' ? 'pulse' : 'core';
+}
+
+export function inferKnowledgeLayer(input = {}) {
+  if (input.knowledgeLayer) return normalizeLayer(input.knowledgeLayer, 'core');
+  const origin = String(input.originApp || input.originType || '').trim().toLowerCase();
+  const hay = `${input.title || ''} ${input.kind || ''} ${input.subject || ''} ${input.summary || ''}`.toLowerCase();
+  if (/policy|standard|playbook|architecture|specification|sop|runbook|handbook|questionnaire|subprocessor/.test(hay)) {
+    return 'core';
+  }
+  if (origin === 'agent_feeder' || origin === 'chat_intake') return 'pulse';
+  if (/weekly|digest|update|announcement|release\s+notes?|changelog|incident|outage|briefing|status\s+report|ticket|triage|alert/.test(hay)) {
+    return 'pulse';
+  }
+  return 'core';
+}
+
 export function normalizeCategory(category, fallback = 'general') {
   const raw = String(category || '').trim().toLowerCase();
   if (!raw) return fallback;
   if (KNOWLEDGE_CATEGORIES.includes(raw)) return raw;
-  if (/prod|arch|spec|roadmap|feature|api|platform/.test(raw)) return 'product';
-  if (/sec|soc|iso|kms|encrypt|compliance|trust|infosec/.test(raw)) return 'security';
-  if (/priv|gdpr|ccpa|dsar|dpa|pii|subprocessor/.test(raw)) return 'privacy';
+  if (/strat|okr|board|vision|mission|exec|all[- ]hands|company/.test(raw)) return 'strategy';
+  if (/prod|arch|spec|roadmap|feature|api|platform|eng|release|deploy/.test(raw)) return 'product';
+  if (/sec|soc|iso|kms|encrypt|compliance|trust|infosec|vulnerab/.test(raw)) return 'security';
+  if (/priv|gdpr|ccpa|dsar|dpa|pii|subprocessor|retention/.test(raw)) return 'privacy';
   if (/legal|contract|msa|nda|playbook|policy|corp|counsel|governance/.test(raw)) return 'legal';
-  if (/fin|bill|invoic|tax|procure|budget|accounting/.test(raw)) return 'finance';
-  if (/ops|oper|runbook|incident|devops|support|hr|people/.test(raw)) return 'operations';
+  if (/cust|support|ticket|csat|account|onboard|helpdesk|escalation/.test(raw)) return 'customer';
+  if (/fin|bill|invoic|tax|procure|budget|accounting|pricing/.test(raw)) return 'finance';
+  if (/ops|oper|runbook|incident|devops|hr|people|it\b|vendor/.test(raw)) return 'operations';
   return fallback;
 }
 
@@ -105,6 +150,42 @@ export function chunkDocumentText(text, { maxChunks = 24, maxChunkChars = 3200 }
     summary,
     chunks,
   };
+}
+
+/**
+ * Produces deterministic structured metadata (`abstract`, `keyFacts`, `keywords`) alongside
+ * chunked sections for fast scannability by humans and agents alike.
+ */
+export function abstractDocument(text, { title = '', category = 'general', knowledgeLayer = 'core', maxFacts = 10 } = {}) {
+  const normalized = String(text || '').replace(/\r\n/g, '\n').trim();
+  const chunked = chunkDocumentText(normalized);
+  const lines = normalized.split('\n').map((l) => l.trim()).filter(Boolean);
+  const proseLines = lines.filter((l) => !/^#{1,6}\s+/.test(l) && l.length >= 20);
+  const rawAbstract = proseLines.slice(0, 4).join(' ').replace(/\s+/g, ' ').trim() || normalized.slice(0, 420);
+  const abstract = rawAbstract.length > 420 ? `${rawAbstract.slice(0, 417)}...` : rawAbstract;
+
+  const keyFacts = [];
+  const seen = new Set();
+  for (const l of lines) {
+    if (keyFacts.length >= maxFacts) break;
+    const isBullet = /^(?:[-*•]|\d+[.)])\s+/.test(l);
+    const hasSignal = /\b(?:must|shall|never|always|required|within|every|days?|hours?|minutes?|sla|rotat|encrypt|approved|effective|deadline|\d+%|\$\d+)\b/i.test(l);
+    if (!isBullet && !hasSignal) continue;
+    if (/^#{1,6}\s+/.test(l) || /^\|[-\s|:]+\|$/.test(l)) continue;
+    const fact = l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+    if (fact.length < 18 || fact.length > 280) continue;
+    const key = fact.toLowerCase().slice(0, 64);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keyFacts.push(fact);
+  }
+  const freq = new Map();
+  for (const tok of `${title} ${category} ${knowledgeLayer} ${normalized.slice(0, 20_000)}`.toLowerCase().split(/[^a-z0-9_-]+/)) {
+    if (tok.length < 3 || STOP_WORDS.has(tok) || /^\d+$/.test(tok)) continue;
+    freq.set(tok, (freq.get(tok) || 0) + 1);
+  }
+  const keywords = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12).map(([k]) => k);
+  return { ...chunked, abstract, keyFacts, keywords };
 }
 
 /** Parses RFC-4180 CSV text (multiline fields and escaped quotes supported) into string rows. */
@@ -219,7 +300,10 @@ function resolveNowMs(now = Date.now) {
 }
 
 export function evaluateSourceFreshness(source, nowMs = Date.now()) {
-  const freshnessDays = Number(source?.freshnessDays) > 0 ? Number(source.freshnessDays) : DEFAULT_FRESHNESS_DAYS;
+  const layer = normalizeLayer(source?.knowledgeLayer, 'core');
+  const tax = KNOWLEDGE_TAXONOMY[normalizeCategory(source?.category, 'general')] || KNOWLEDGE_TAXONOMY.general;
+  const fallbackDays = layer === 'pulse' ? tax.pulseFreshnessDays : DEFAULT_FRESHNESS_DAYS;
+  const freshnessDays = Number(source?.freshnessDays) > 0 ? Number(source.freshnessDays) : fallbackDays;
   const stamp = source?.driveModifiedTime || source?.verifiedAt || source?.syncedAt || source?.updatedAt || source?.createdAt || '';
   const parsed = Date.parse(stamp);
   if (!Number.isFinite(parsed)) return { ageDays: null, freshnessDays, isStale: false };
@@ -229,10 +313,13 @@ export function evaluateSourceFreshness(source, nowMs = Date.now()) {
 
 /**
  * Resolves which GCP project hosts Company Knowledge `(default)` Firestore collections so multiple
- * Paraclete instances in one organization can point at one shared hub project.
+ * Paraclete instances in one organization share one hub project (`config/settings.company_knowledge_project`
+ * or `config/addons.knowledge_desk.hub_project`).
  */
-export function resolveKnowledgeProjectId(settingsDoc, localProjectId) {
-  const hub = String(settingsDoc?.company_knowledge_project || '').trim();
+export function resolveKnowledgeProjectId(settingsDoc, localProjectId, addonsDoc = null) {
+  const hubFromSettings = String(settingsDoc?.company_knowledge_project || '').trim();
+  const hubFromAddons = addonsDoc?.knowledge_desk?.installed ? String(addonsDoc.knowledge_desk.hub_project || '').trim() : '';
+  const hub = hubFromSettings || hubFromAddons;
   if (hub && /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(hub)) return hub;
   return String(localProjectId || '').trim();
 }
@@ -252,16 +339,20 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
   ).replace(/[^A-Za-z0-9_.-]/g, '_');
 
   const existing = await db.read(`${COLLECTIONS.companySources}/${id}`).catch(() => null);
-  const content = input.content !== undefined ? String(input.content) : (existing?.content || '');
-  const chunked = input.kind === 'drive_folder'
-    ? { sha256: existing?.sha256 || '', charCount: 0, headings: [], summary: String(input.summary || existing?.summary || ''), chunks: [] }
-    : chunkDocumentText(content);
+  const content = input.content !== undefined ? String(input.content) : (existing?.chunks?.map((c) => c.text).join('\n\n') || existing?.summary || '');
+  const category = normalizeCategory(input.category || existing?.category || inferCategoryFromName(title));
+  const knowledgeLayer = normalizeLayer(input.knowledgeLayer || existing?.knowledgeLayer || inferKnowledgeLayer({ ...input, title }), 'core');
+  const abstracted = input.kind === 'drive_folder'
+    ? { sha256: existing?.sha256 || '', charCount: 0, headings: [], summary: String(input.summary || existing?.summary || ''), abstract: String(input.abstract || input.summary || existing?.abstract || ''), keyFacts: [], keywords: [], chunks: [] }
+    : abstractDocument(content, { title, category, knowledgeLayer });
 
   const kind = SOURCE_KINDS.includes(input.kind) ? input.kind : (existing?.kind || (input.driveId ? 'drive_doc' : 'manual_doc'));
-  const category = normalizeCategory(input.category || existing?.category || inferCategoryFromName(title));
+  const tax = KNOWLEDGE_TAXONOMY[category] || KNOWLEDGE_TAXONOMY.general;
+  const defaultFresh = knowledgeLayer === 'pulse' ? tax.pulseFreshnessDays : DEFAULT_FRESHNESS_DAYS;
   const record = {
     id,
     kind,
+    knowledgeLayer,
     title,
     category,
     driveId: String(input.driveId ?? existing?.driveId ?? ''),
@@ -269,14 +360,19 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
     webViewLink: String(input.webViewLink ?? existing?.webViewLink ?? ''),
     mimeType: String(input.mimeType ?? existing?.mimeType ?? ''),
     syncMode: String(input.syncMode ?? existing?.syncMode ?? (input.importQa ? 'qa_sheet' : 'doc')),
+    originType: String(input.originType ?? existing?.originType ?? (input.driveId ? 'drive' : 'manual')),
+    originAgent: String(input.originAgent ?? existing?.originAgent ?? ''),
     status: input.status || 'active',
-    freshnessDays: Number(input.freshnessDays) > 0 ? Number(input.freshnessDays) : (existing?.freshnessDays || DEFAULT_FRESHNESS_DAYS),
+    freshnessDays: Number(input.freshnessDays) > 0 ? Number(input.freshnessDays) : (existing?.freshnessDays || defaultFresh),
     tags: Array.isArray(input.tags) ? input.tags.map(String) : (existing?.tags || []),
-    summary: input.summary !== undefined ? String(input.summary) : chunked.summary,
-    headings: chunked.headings,
-    chunks: chunked.chunks,
-    charCount: chunked.charCount,
-    sha256: chunked.sha256,
+    summary: input.summary !== undefined ? String(input.summary) : abstracted.summary,
+    abstract: input.abstract !== undefined ? String(input.abstract) : (abstracted.abstract || abstracted.summary),
+    keyFacts: Array.isArray(input.keyFacts) && input.keyFacts.length ? input.keyFacts : abstracted.keyFacts,
+    keywords: Array.isArray(input.keywords) && input.keywords.length ? input.keywords : abstracted.keywords,
+    headings: abstracted.headings,
+    chunks: abstracted.chunks,
+    charCount: abstracted.charCount,
+    sha256: abstracted.sha256,
     driveModifiedTime: String(input.driveModifiedTime ?? existing?.driveModifiedTime ?? ''),
     syncedAt: input.syncedAt || nowIso,
     verifiedAt: input.verifiedAt || existing?.verifiedAt || nowIso,
@@ -292,18 +388,45 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
 export async function getCompanySource(db, id, { now = Date.now } = {}) {
   const doc = await db.read(`${COLLECTIONS.companySources}/${id}`);
   if (!doc) return null;
-  return { ...doc, id: doc.id || id, ...evaluateSourceFreshness(doc, resolveNowMs(now)) };
+  const knowledgeLayer = normalizeLayer(doc.knowledgeLayer, 'core');
+  return {
+    ...doc,
+    id: doc.id || id,
+    knowledgeLayer,
+    abstract: doc.abstract || doc.summary || '',
+    keyFacts: Array.isArray(doc.keyFacts) ? doc.keyFacts : [],
+    keywords: Array.isArray(doc.keywords) ? doc.keywords : [],
+    ...evaluateSourceFreshness({ ...doc, knowledgeLayer }, resolveNowMs(now)),
+  };
 }
 
-export async function listCompanySources(db, { category = '', kind = '', includeArchived = false, now = Date.now } = {}) {
-  const rows = await db.query('', COLLECTIONS.companySources, [], { noOrderBy: true, limit: 300 });
+export async function listCompanySources(db, { category = '', kind = '', layer = '', sinceDays = 0, includeArchived = false, now = Date.now } = {}) {
+  const rows = await db.query('', COLLECTIONS.companySources, [], { noOrderBy: true, limit: 350 });
   const nowMs = resolveNowMs(now);
   const normCat = category ? normalizeCategory(category) : '';
+  const normLayer = layer && layer !== 'all' ? normalizeLayer(layer, '') : '';
+  const cutoffMs = Number(sinceDays) > 0 ? nowMs - Number(sinceDays) * DAY_MS : 0;
   return rows
     .filter((r) => (includeArchived || r.status !== 'archived'))
+    .map((r) => {
+      const knowledgeLayer = normalizeLayer(r.knowledgeLayer, 'core');
+      return {
+        ...r,
+        knowledgeLayer,
+        abstract: r.abstract || r.summary || '',
+        keyFacts: Array.isArray(r.keyFacts) ? r.keyFacts : [],
+        keywords: Array.isArray(r.keywords) ? r.keywords : [],
+        ...evaluateSourceFreshness({ ...r, knowledgeLayer }, nowMs),
+      };
+    })
     .filter((r) => (!normCat || r.category === normCat))
     .filter((r) => (!kind || r.kind === kind))
-    .map((r) => ({ ...r, ...evaluateSourceFreshness(r, nowMs) }))
+    .filter((r) => (!normLayer || r.knowledgeLayer === normLayer))
+    .filter((r) => {
+      if (!cutoffMs) return true;
+      const ms = Date.parse(r.updatedAt || r.createdAt || '');
+      return !Number.isFinite(ms) || ms >= cutoffMs;
+    })
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
@@ -332,6 +455,7 @@ export async function upsertCompanyPrecedent(db, input = {}, { now = Date.now } 
   const existing = await db.read(`${COLLECTIONS.companyPrecedents}/${id}`).catch(() => null);
   const record = {
     id,
+    knowledgeLayer: 'core',
     category: normalizeCategory(input.category || existing?.category || inferCategoryFromName(question)),
     topic: String(input.topic ?? existing?.topic ?? ''),
     question,
@@ -353,11 +477,12 @@ export async function upsertCompanyPrecedent(db, input = {}, { now = Date.now } 
 }
 
 export async function listCompanyPrecedents(db, { category = '', includeRetired = false } = {}) {
-  const rows = await db.query('', COLLECTIONS.companyPrecedents, [], { noOrderBy: true, limit: 300 });
+  const rows = await db.query('', COLLECTIONS.companyPrecedents, [], { noOrderBy: true, limit: 350 });
   const normCat = category ? normalizeCategory(category) : '';
   return rows
     .filter((r) => (includeRetired || r.status !== 'retired'))
-    .filter((r) => (!normCat || r.category === normCat))
+    .filter((r) => (!normCat || normalizeCategory(r.category, 'general') === normCat))
+    .map((r) => ({ ...r, knowledgeLayer: 'core' }))
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
@@ -391,50 +516,58 @@ function scoreTextOverlap(text, terms, fullLower) {
 }
 
 /**
- * Searches company sources and approved precedents with hybrid lexical, heading, tag, and freshness
- * ranking. Works identically across Paraclete CLI/brain and Desk web applications.
+ * Searches company sources (Core & Pulse) and approved precedents with hybrid lexical, heading,
+ * abstract/keyFacts, tag, and freshness/recency ranking.
  */
 export async function searchCompanyKnowledge(db, {
   query = '',
   category = '',
+  layer = 'all',
   kind = 'all',
+  freshOnly = false,
+  sinceDays = 0,
   limit = 8,
   now = Date.now,
 } = {}) {
   const qStr = String(query || '').trim();
   const terms = tokenizeQuery(qStr);
   const fullLower = qStr.toLowerCase();
+  const normLayer = layer && layer !== 'all' ? normalizeLayer(layer, '') : '';
   const wantSources = kind === 'all' || kind === 'sources' || kind === 'source';
-  const wantPrecedents = kind === 'all' || kind === 'precedents' || kind === 'precedent';
+  const wantPrecedents = (kind === 'all' || kind === 'precedents' || kind === 'precedent') && normLayer !== 'pulse';
   const normCat = category ? normalizeCategory(category) : '';
   const nowMs = resolveNowMs(now);
 
   const [sources, precedents] = await Promise.all([
-    wantSources ? listCompanySources(db, { category: normCat, now: nowMs }) : [],
+    wantSources ? listCompanySources(db, { category: normCat, layer: normLayer, sinceDays, now: nowMs }) : [],
     wantPrecedents ? listCompanyPrecedents(db, { category: normCat }) : [],
   ]);
 
   const hits = [];
 
   for (const p of precedents) {
-    const titleScore = scoreTextOverlap(`${p.topic} ${p.question} ${(p.tags || []).join(' ')}`, terms, fullLower) * 1.5;
+    const titleScore = scoreTextOverlap(`${p.topic} ${p.question} ${(p.tags || []).join(' ')}`, terms, fullLower) * 2.0;
     const answerScore = scoreTextOverlap(`${p.approvedAnswer} ${p.fallbackPosition}`, terms, fullLower);
     const total = terms.length === 0 ? 1 : titleScore + answerScore;
     if (terms.length > 0 && total <= 0) continue;
     hits.push({
       hitType: 'precedent',
+      knowledgeLayer: 'core',
       id: p.id,
       driveId: '',
       webViewLink: '',
       title: p.question,
-      category: p.category,
+      category: normalizeCategory(p.category, 'general'),
       section: p.topic || p.category,
+      abstract: String(p.approvedAnswer || '').slice(0, 320),
+      keyFacts: p.fallbackPosition ? [p.approvedAnswer, `Fallback: ${p.fallbackPosition}`] : [p.approvedAnswer],
       snippet: `${p.approvedAnswer}${p.fallbackPosition ? ` | Fallback: ${p.fallbackPosition}` : ''}`.slice(0, 600),
-      score: Number((total + 1.5).toFixed(2)),
+      score: Number((total + 3.0).toFixed(2)),
       isStale: false,
       ageDays: 0,
       approvedBy: p.approvedBy || '',
       verifiedAt: p.verifiedAt || '',
+      updatedAt: p.updatedAt || '',
       fallbackPosition: p.fallbackPosition || '',
       sourceDocIds: p.sourceDocIds || [],
       sourceRef: p.sourceRef || '',
@@ -443,8 +576,11 @@ export async function searchCompanyKnowledge(db, {
 
   for (const s of sources) {
     if (s.kind === 'drive_folder') continue;
-    const metaScore = scoreTextOverlap(`${s.title} ${(s.headings || []).join(' ')} ${(s.tags || []).join(' ')} ${s.summary}`, terms, fullLower) * 1.3;
-    let bestChunk = { section: s.headings?.[0] || 'Summary', text: s.summary || '' };
+    if (freshOnly && s.isStale) continue;
+    const titleWeight = scoreTextOverlap(s.title, terms, fullLower) * 2.0;
+    const metaWeight = scoreTextOverlap(`${(s.tags || []).join(' ')} ${(s.keywords || []).join(' ')} ${(s.headings || []).join(' ')}`, terms, fullLower) * 1.2;
+    const abstractWeight = scoreTextOverlap(`${s.abstract || s.summary} ${(s.keyFacts || []).join(' ')}`, terms, fullLower) * 1.1;
+    let bestChunk = { section: s.headings?.[0] || 'Summary', text: s.abstract || s.summary || '' };
     let bestChunkScore = 0;
     for (const chunk of s.chunks || []) {
       const sc = scoreTextOverlap(`${chunk.section} ${chunk.text}`, terms, fullLower);
@@ -453,23 +589,36 @@ export async function searchCompanyKnowledge(db, {
         bestChunk = chunk;
       }
     }
-    const total = terms.length === 0 ? 1 : metaScore + bestChunkScore;
-    if (terms.length > 0 && total <= 0) continue;
-    const adjusted = s.isStale ? total * 0.85 : total;
+    const base = terms.length === 0 ? 1 : titleWeight + metaWeight + Math.max(abstractWeight, bestChunkScore);
+    if (terms.length > 0 && base <= 0) continue;
+    let adjusted = s.isStale ? base * 0.8 : base;
+    if (s.knowledgeLayer === 'pulse') {
+      const updatedMs = Date.parse(s.updatedAt || s.syncedAt || '');
+      const ageDays = Number.isFinite(updatedMs) ? Math.max(0, (nowMs - updatedMs) / DAY_MS) : 99;
+      if (ageDays <= 7) adjusted += 2.5;
+      else if (ageDays <= 30) adjusted += 1.0;
+    } else if (!s.isStale) {
+      adjusted += 0.8;
+    }
+
     hits.push({
       hitType: 'source',
+      knowledgeLayer: normalizeLayer(s.knowledgeLayer, 'core'),
       id: s.id,
       driveId: s.driveId || '',
       webViewLink: s.webViewLink || '',
       title: s.title,
       category: s.category,
       section: bestChunk.section || 'Overview',
-      snippet: String(bestChunk.text || s.summary || '').slice(0, 650),
+      abstract: s.abstract || s.summary || '',
+      keyFacts: Array.isArray(s.keyFacts) ? s.keyFacts : [],
+      snippet: String(bestChunk.text || s.abstract || s.summary || '').slice(0, 650),
       score: Number(adjusted.toFixed(2)),
       isStale: Boolean(s.isStale),
       ageDays: s.ageDays ?? null,
       approvedBy: '',
       verifiedAt: s.verifiedAt || s.syncedAt || '',
+      updatedAt: s.updatedAt || '',
       fallbackPosition: '',
       sourceDocIds: s.driveId ? [s.driveId] : [],
       sourceRef: s.driveId ? `drive:${s.driveId}` : s.id,
@@ -487,10 +636,11 @@ export function renderKnowledgeRecallBlock(hits, { maxChars = 1800 } = {}) {
   const lines = ['## Company Knowledge (authoritative sources & approved precedents)'];
   let len = lines[0].length;
   for (const h of hits) {
+    const layerTag = String(h.knowledgeLayer || 'core').toUpperCase();
     const badge = h.hitType === 'precedent'
-      ? `PRECEDENT(${h.category}, approved=${h.approvedBy || 'counsel'}${h.sourceRef ? `, ref=${h.sourceRef}` : ''})`
-      : `SOURCE(${h.category}${h.driveId ? `, drive=${h.driveId}` : ''}${h.isStale ? `, STALE ${h.ageDays}d` : ''})`;
-    const line = `- [${badge}] ${h.title}${h.section && h.hitType === 'source' ? ` (${h.section})` : ''}: ${String(h.snippet || '').replace(/\s+/g, ' ').slice(0, 320)}`;
+      ? `CORE·PRECEDENT(${h.category}, approved=${h.approvedBy || 'curator'}${h.sourceRef ? `, ref=${h.sourceRef}` : ''})`
+      : `${layerTag}·SOURCE(${h.category}${h.driveId ? `, drive=${h.driveId}` : ''}${h.isStale ? `, STALE ${h.ageDays}d` : ''})`;
+    const line = `- [${badge}] ${h.title}${h.section && h.hitType === 'source' ? ` (${h.section})` : ''}: ${String(h.hitType === 'precedent' ? (h.snippet || h.abstract) : (h.abstract || h.snippet) || '').replace(/\s+/g, ' ').slice(0, 320)}`;
     if (len + line.length + 1 > maxChars) break;
     lines.push(line);
     len += line.length + 1;

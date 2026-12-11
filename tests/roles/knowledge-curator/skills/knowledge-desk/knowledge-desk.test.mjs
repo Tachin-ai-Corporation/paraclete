@@ -7,6 +7,7 @@ import { main as inboxMain } from '../../../../../roles/knowledge-curator/skills
 import { main as stageMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-stage.mjs';
 import { main as conflictMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-conflict.mjs';
 import { main as chaseMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-chase.mjs';
+import { main as engageMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-engage.mjs';
 import { main as auditMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-audit.mjs';
 
 function captureIo() {
@@ -22,7 +23,7 @@ function captureIo() {
 
 describe('knowledge-desk skill CLIs', () => {
   test('every knowledge-desk CLI answers --help cleanly', async () => {
-    for (const fn of [inboxMain, stageMain, conflictMain, chaseMain, auditMain]) {
+    for (const fn of [inboxMain, stageMain, conflictMain, chaseMain, engageMain, auditMain]) {
       const io = captureIo();
       const code = await fn(['--help'], io);
       assert.equal(code, 0);
@@ -83,5 +84,21 @@ describe('knowledge-desk skill CLIs', () => {
     assert.equal(calls[2][1].sanitizedProposal.category, 'privacy');
     assert.equal(calls[3][2].category, 'security');
     assert.equal(calls[4][1].stageReview, true);
+  });
+
+  test('kb-desk-engage due, send, and collect dispatch peer check-ins cleanly', async () => {
+    const calls = [];
+    const client = {
+      listEngagements: async (q) => { calls.push(['listEngagements', q]); return { dueCount: 1, dueFeeders: [{ id: 'f_1', agentName: 'Ava' }], engagements: [] }; },
+      createEngagement: async (b) => { calls.push(['createEngagement', b]); return { ok: true, count: 1, engagements: [{ id: 'eng_1' }] }; },
+      collectEngagements: async () => { calls.push(['collectEngagements']); return { checked: 1, collected: 1 }; },
+    };
+    assert.equal(await engageMain(['due', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(await engageMain(['send', '--due-only', '--topic', 'Weekly Updates', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(await engageMain(['collect', '--json'], { ...captureIo(), client }), 0);
+    assert.equal(calls[0][1].dueOnly, 'true');
+    assert.equal(calls[1][1].dueOnly, true);
+    assert.equal(calls[1][1].topic, 'Weekly Updates');
+    assert.equal(calls[2][0], 'collectEngagements');
   });
 });

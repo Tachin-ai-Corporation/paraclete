@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// skills/company-knowledge/kb-search.mjs: searches synced company source documents and approved
-// Q&A precedents in the configured knowledge store (`config/settings.company_knowledge_project` or
-// local project) and prints ranked matches with provenance and freshness status.
+// skills/company-knowledge/kb-search.mjs: searches Core Canon (`core`) and Live Pulse (`pulse`)
+// via Knowledge Desk Hub (when installed) or root Firestore (`company_sources` + `company_precedents`).
 
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
+import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
 import { resolveKnowledgeProjectId, searchCompanyKnowledge } from '../../agent/work/company-knowledge.mjs';
 
-export const USAGE = 'Usage: kb-search <query> [--category <product|security|privacy|legal|finance|operations|general>] [--kind <all|sources|precedents>] [--limit <n>] [--json]';
+export const USAGE = 'Usage: kb-search <query> [--layer <all|core|pulse>] [--category <category>] [--kind <all|sources|precedents>] [--fresh-only] [--days <n>] [--limit <n>] [--url <https://...>] [--json]';
 
 export function parseArgs(argv) {
   let parsed;
@@ -17,9 +17,13 @@ export function parseArgs(argv) {
       args: argv,
       allowPositionals: true,
       options: {
+        layer: { type: 'string' },
         category: { type: 'string' },
         kind: { type: 'string' },
+        'fresh-only': { type: 'boolean' },
+        days: { type: 'string' },
         limit: { type: 'string' },
+        url: { type: 'string' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -31,6 +35,10 @@ export function parseArgs(argv) {
   if (values.help) return { help: true };
   const query = positionals.join(' ').trim();
   if (!query) return { error: 'query is required' };
+  const layer = values.layer ? String(values.layer).toLowerCase() : 'all';
+  if (!['all', 'core', 'pulse'].includes(layer)) {
+    return { error: '--layer must be one of all, core, pulse' };
+  }
   const kind = values.kind ? String(values.kind).toLowerCase() : 'all';
   if (!['all', 'sources', 'precedents', 'source', 'precedent'].includes(kind)) {
     return { error: '--kind must be one of all, sources, precedents' };
@@ -41,16 +49,23 @@ export function parseArgs(argv) {
   }
   return {
     query,
+    layer,
     category: values.category || '',
     kind,
+    freshOnly: values['fresh-only'] === true,
+    days: values.days !== undefined ? Number(values.days) : 0,
     limit,
+    url: values.url || '',
     json: values.json === true,
   };
 }
 
 export async function openKbDb(runtime) {
-  const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
-  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project);
+  const [settingsDoc, addonsDoc] = await Promise.all([
+    runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
+    runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+  ]);
+  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
   return typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db;
 }
 
@@ -63,15 +78,49 @@ export async function main(argv, deps = {}) {
 
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
-    const kbDb = deps.kbDb || await openKbDb(runtime);
-    const hits = await searchCompanyKnowledge(kbDb, {
-      query: args.query,
-      category: args.category,
-      kind: args.kind,
-      limit: args.limit,
-    });
+    let hits = null;
+
+    if (!deps.kbDb) {
+      let hubConfig = null;
+      try {
+        hubConfig = await resolveKnowledgeDeskConfig({ runtime, urlOverride: args.url });
+      } catch {
+        hubConfig = null;
+      }
+      if (hubConfig) {
+        try {
+          const client = deps.client || createKnowledgeDeskClient({ runtime, url: hubConfig.apiUrl, fetch: deps.fetch, getIdToken: deps.getIdToken });
+          const res = await client.searchKnowledge({
+            query: args.query,
+            layer: args.layer,
+            category: args.category,
+            kind: args.kind,
+            ...(args.freshOnly ? { freshOnly: '1' } : {}),
+            ...(args.days > 0 ? { days: args.days } : {}),
+            limit: args.limit,
+          });
+          hits = res.hits || [];
+        } catch {
+          hits = null;
+        }
+      }
+    }
+
+    if (!hits) {
+      const kbDb = deps.kbDb || await openKbDb(runtime);
+      hits = await searchCompanyKnowledge(kbDb, {
+        query: args.query,
+        layer: args.layer,
+        category: args.category,
+        kind: args.kind,
+        freshOnly: args.freshOnly,
+        sinceDays: args.days,
+        limit: args.limit,
+      });
+    }
+
     if (args.json) {
-      stdout.write(`${JSON.stringify({ query: args.query, count: hits.length, hits }, null, 2)}\n`);
+      stdout.write(`${JSON.stringify({ query: args.query, layer: args.layer, count: hits.length, hits }, null, 2)}\n`);
       return 0;
     }
     if (hits.length === 0) {
@@ -80,10 +129,11 @@ export async function main(argv, deps = {}) {
     }
     const lines = [`Found ${hits.length} company knowledge match(es) for "${args.query}":`];
     for (const [i, h] of hits.entries()) {
+      const layerTag = String(h.knowledgeLayer || 'core').toUpperCase();
       const meta = h.hitType === 'precedent'
-        ? `PRECEDENT [${h.category}] approvedBy=${h.approvedBy || 'counsel'} ref=${h.sourceRef || h.id}`
-        : `SOURCE [${h.category}] id=${h.id}${h.driveId ? ` drive=${h.driveId}` : ''}${h.isStale ? ` STALE(${h.ageDays}d)` : ''}`;
-      lines.push(`${i + 1}. ${meta} (score=${h.score})\n   ${h.title}${h.section ? ` — ${h.section}` : ''}\n   ${h.snippet}`);
+        ? `${layerTag}·PRECEDENT [${h.category}] approvedBy=${h.approvedBy || 'curator'} ref=${h.sourceRef || h.id}`
+        : `${layerTag}·SOURCE [${h.category}] id=${h.id}${h.driveId ? ` drive=${h.driveId}` : ''}${h.isStale ? ` STALE(${h.ageDays}d)` : ''}`;
+      lines.push(`${i + 1}. ${meta} (score=${h.score})\n   ${h.title}${h.section ? ` — ${h.section}` : ''}\n   ${h.abstract || h.snippet}`);
     }
     stdout.write(`${lines.join('\n')}\n`);
     return 0;

@@ -30,19 +30,22 @@ function extractDriveId(raw) {
 }
 
 export async function resolveKnowledgeStore(runtime) {
-  const settingsDoc = (await runtime.db.read(`${runtime.collections.config}/settings`, { strict: true }).catch(() => null)) || {};
-  const project = resolveKnowledgeProjectId(settingsDoc, runtime.settings.project);
+  const [settingsDoc, addonsDoc] = await Promise.all([
+    runtime.db.read(`${runtime.collections.config}/settings`, { strict: true }).catch(() => null),
+    runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+  ]);
+  const project = resolveKnowledgeProjectId(settingsDoc || {}, runtime.settings.project, addonsDoc);
   const db = typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db;
   return { db, project };
 }
 
-export async function readCompanyKnowledge(runtime, { query = '', category = '' } = {}) {
+export async function readCompanyKnowledge(runtime, { query = '', category = '', layer = '' } = {}) {
   const { db, project } = await resolveKnowledgeStore(runtime);
   const readAddons = (targetDb) => targetDb.read(`${runtime.collections.config}/addons`).catch(() => null);
   const [sources, precedents, hits, localAddons, hubAddons] = await Promise.all([
-    listCompanySources(db, { category }),
+    listCompanySources(db, { category, layer }),
     listCompanyPrecedents(db, { category }),
-    query ? searchCompanyKnowledge(db, { query, category, limit: 12 }) : [],
+    query ? searchCompanyKnowledge(db, { query, category, layer: layer || 'all', limit: 12 }) : [],
     readAddons(runtime.db),
     project !== runtime.settings.project ? readAddons(db) : null,
   ]);

@@ -48,6 +48,29 @@
         ],
         "prior_learnings": "Compare exact SLA durations, retention windows, and dates deterministically with `kb-diff-sources` rather than summarizing from memory."
       }
+    },
+    {
+      "id": "r-kb-agent-engagement",
+      "name": "Connected Peer Agent Knowledge Check-in",
+      "project_id": "knowledge",
+      "schedule": "0 14 * * 1,3,5",
+      "timezone": "UTC",
+      "enabled": false,
+      "triggerable": true,
+      "singleton": true,
+      "min_spacing_minutes": 180,
+      "processRef": "p-kb-agent-engagement",
+      "instruction": "Collect replies on open peer agent engagements via kb-desk-engage collect, inspect connected feeders due for check-in via kb-desk-engage due, dispatch targeted knowledge check-ins via kb-desk-engage send --due-only, and curate any updates, Q&As, or Drive docs served back by peer agents through kb-desk-inbox and kb-desk-stage.",
+      "success_criteria": "All open peer replies were collected, due connected agents received a concise check-in naming relevant category gaps, and every served update or document was screened and staged for 1-click review.",
+      "context": {
+        "purpose": "Keeps Company Knowledge continuously nourished by sibling Paraclete agents (Legal, Support, Exec, Security, Operations) without manual chasing.",
+        "process": [
+          "STEP 1 - COLLECT REPLIES: run `kb-desk-engage collect --json` and `kb-desk-engage list --status responded --json`.",
+          "STEP 2 - SEND DUE CHECK-INS: run `kb-desk-engage due --json` and dispatch `kb-desk-engage send --due-only --json` (or target specific agents when a topic gap exists).",
+          "STEP 3 - CURATE SERVED SUBMISSIONS: inspect any `agent_engagement` submissions via `kb-desk-inbox list --status pending_agent --json`, run `kb-check-pii` and `kb-search`, and stage 1-click reviews via `kb-desk-stage create`."
+        ],
+        "prior_learnings": "Peer agents judge which updates or docs matter most; preserve their stated rationale (`agentRationale`) on the staged review card."
+      }
     }
   ]
 }

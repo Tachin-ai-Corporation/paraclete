@@ -61,15 +61,30 @@ export async function resolveAddonConfig({
   if (direct) return { apiUrl: direct, webUrl: direct, customDomain: null };
 
   if (runtime?.db && runtime?.collections?.config) {
-    const doc = await runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null);
-    const entry = doc?.[addonKey];
-    if (entry && typeof entry === 'object' && entry.installed === true) {
+    const pickEntry = (doc) => {
+      const entry = doc?.[addonKey];
+      if (!entry || typeof entry !== 'object' || entry.installed !== true) return null;
       const apiUrl = cleanUrl(entry.worker_url || entry.api_url || entry.default_url || entry.url || '');
       const webUrl = cleanUrl(entry.url || entry.default_url || entry.worker_url || '') || null;
       const customDomain = typeof entry.custom_domain === 'string' && entry.custom_domain.trim()
         ? entry.custom_domain.trim()
         : null;
-      if (apiUrl) return { apiUrl, webUrl, customDomain };
+      return apiUrl ? { apiUrl, webUrl, customDomain } : null;
+    };
+
+    const doc = await runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null);
+    const localHit = pickEntry(doc);
+    if (localHit) return localHit;
+
+    // Cross-project hub lookup when company_knowledge_project points to a central Knowledge Hub
+    if (addonKey === 'knowledge_desk' && typeof runtime.db.forProject === 'function') {
+      const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
+      const hubProject = String(settingsDoc?.company_knowledge_project || '').trim();
+      if (hubProject && hubProject !== runtime.instance?.project) {
+        const hubDoc = await runtime.db.forProject(hubProject).read(`${runtime.collections.config}/addons`).catch(() => null);
+        const hubHit = pickEntry(hubDoc);
+        if (hubHit) return hubHit;
+      }
     }
   }
 

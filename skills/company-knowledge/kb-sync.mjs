@@ -56,8 +56,11 @@ export async function main(argv, deps = {}) {
 
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
-    const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
-    const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project);
+    const [settingsDoc, addonsDoc] = await Promise.all([
+      runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
+      runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+    ]);
+    const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
     const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
     const drive = deps.drive || createDriveClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch });
     const actor = runtime.identity?.email || 'agent';
