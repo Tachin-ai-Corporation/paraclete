@@ -20,7 +20,8 @@
 
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
 import {
-  WORKSPACE_APIS, MAIL_SEND_ROLES, GMAIL_READ, GMAIL_SETTINGS_SHARING, workspaceScopesFor, workspaceApisFor, chatAppPage,
+  WORKSPACE_APIS, MAIL_SEND_ROLES, GMAIL_READ, GMAIL_SETTINGS_SHARING, workspaceScopesFor, workspaceApisFor,
+  chatAppPage, CHAT_APP_AVATAR_URL,
 } from '../../auth/workspace-scopes.mjs';
 import { checkWorkspaceAccount, signerFor } from './workspace-account.mjs';
 
@@ -155,7 +156,7 @@ export function apiFix(api, e, { account, project }) {
     return `Turn on the ${api.name} API (${api.service}) in ${project}: https://console.cloud.google.com/apis/library/${api.service}?project=${project}. Running install/install.sh again turns on every API a Workspace role uses. A just-enabled API can take a few minutes to answer.`;
   }
   if (api.api === 'chat' && e.status === 404 && /chat app/i.test(text)) {
-    return `The Google Chat API needs a Chat app record in ${project}: open ${chatAppPage(project)}, enter an app name and a description, turn Interactive features off, and Save.`;
+    return `The Google Chat API needs a Chat app record in ${project}: open ${chatAppPage(project)}, fill in App name, Avatar URL (${CHAT_APP_AVATAR_URL}) and Description, turn Enable interactive features off, and click Save.`;
   }
   if (api.api === 'gmail' && /mail service not enabled|failedPrecondition|FAILED_PRECONDITION/i.test(text)) {
     return `Gmail is off for ${account}: give the user a license that includes Gmail, or turn Gmail on for its organizational unit (Admin console, Apps, Google Workspace, Gmail).`;
@@ -170,7 +171,7 @@ export function apiFix(api, e, { account, project }) {
   if (api.api === 'chat' && e.status === 403) {
     // Chat says only "permission denied" both for a project without a Chat app record and for a user
     // Chat is off for, so the fix names both, the project's first.
-    return `Google Chat refused ${account}. First check that ${project} has a Chat app record: open ${chatAppPage(project)}, enter an app name and a description, turn Interactive features off, and Save (a new record can take a few minutes to apply). Then check that Google Chat is on for the user's organizational unit (Admin console, Apps, Google Workspace, Google Chat) and that its license includes it.`;
+    return `Google Chat refused ${account}. First check that ${project} has a Chat app record: open ${chatAppPage(project)}, fill in App name, Avatar URL (${CHAT_APP_AVATAR_URL}) and Description, turn Enable interactive features off, and click Save (a new record can take a few minutes to apply). Then check that Google Chat is on for the user's organizational unit (Admin console, Apps, Google Workspace, Google Chat) and that its license includes it.`;
   }
   if (e.status === 403) {
     return `Google refused ${api.name} for ${account}. Check that ${api.name} is on for the user's organizational unit (Admin console, Apps, Google Workspace) and that its license includes it.`;

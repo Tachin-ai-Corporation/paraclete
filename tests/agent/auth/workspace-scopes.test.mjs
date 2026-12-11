@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   WORKSPACE_SCOPES, WORKSPACE_APIS, CHAT, CHAT_READ, CHAT_SEND, DRIVE, DOCS, SHEETS, SLIDES, CALENDAR,
   GMAIL_READ, GMAIL_SEND, GMAIL_COMPOSE, GMAIL_SETTINGS_SHARING, GMAIL, MAIL_SEND_ROLES, workspaceScopesFor, workspaceApisFor, adminConsoleScopes, scopeName,
+  CHAT_APP_AVATAR_URL, CHAT_APP_DESCRIPTION, chatAppName, chatAppConfig,
 } from '../../../agent/auth/workspace-scopes.mjs';
 import { CHAT_READ_SCOPES } from '../../../agent/services/ears/main.mjs';
 import { CHAT_SEND_SCOPES } from '../../../agent/services/mouth/main.mjs';
@@ -77,4 +78,29 @@ test('only mail-sending roles receive gmail.send, gmail.compose, and gmail.setti
   assert.ok(supportScopes.includes(`${ROOT}gmail.compose`));
   assert.ok(supportScopes.includes(`${ROOT}gmail.settings.sharing`));
   assert.deepEqual(workspaceApisFor('support-specialist').gmail.scopes, GMAIL);
+});
+
+test('chatAppName and chatAppConfig enforce Google Chat API Configuration constraints', () => {
+  assert.equal(chatAppName('Ada Lovelace'), 'Ada Lovelace');
+  assert.equal(chatAppName('Paraclete'), 'Paraclete');
+  for (const blank of ['', '   ', 'AI', null, undefined]) {
+    assert.equal(chatAppName(blank), 'Paraclete');
+  }
+  const truncatedWords = chatAppName('Paraclete Executive Operations Assistant');
+  assert.equal(truncatedWords, 'Paraclete Executive');
+  assert.ok(truncatedWords.length >= 3 && truncatedWords.length <= 25);
+
+  const singleLongWord = chatAppName('ABCDEFGHIJKLMNOPQRSTUVWXYZ1234');
+  assert.equal(singleLongWord.length, 25);
+
+  const cfg = chatAppConfig('Ada Lovelace');
+  assert.ok(Object.isFrozen(cfg));
+  assert.deepEqual(cfg, {
+    app_name: 'Ada Lovelace',
+    avatar_url: CHAT_APP_AVATAR_URL,
+    description: CHAT_APP_DESCRIPTION,
+    interactive_features: false,
+  });
+  assert.ok(cfg.avatar_url.startsWith('https://'));
+  assert.ok(cfg.description.length >= 1 && cfg.description.length <= 40);
 });

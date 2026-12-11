@@ -14,7 +14,7 @@
 // /api/workspace routes.
 
 import {
-  workspaceScopesFor, workspaceApisFor, adminConsoleScopes, chatAppPage, scopeName,
+  workspaceScopesFor, workspaceApisFor, adminConsoleScopes, chatAppPage, chatAppConfig, scopeName,
   MAIL_SEND_ROLES, WORKSPACE_MCP_SERVERS, workspaceMcpEnableCommand,
 } from '../../../agent/auth/workspace-scopes.mjs';
 import { HttpError } from './errors.mjs';
@@ -221,6 +221,10 @@ export async function readWorkspaceSetup(runtime, user) {
     scopes_text: adminConsoleScopes(roleScopes),
     apis: Object.entries(roleApis).map(([api, { name, scopes }]) => ({ api, name, scopes: scopes.map(scopeName) })),
     links: { ...ADMIN_LINKS, chat_app: chatAppPage(runtime.settings.project) },
+    chat_app: {
+      ...chatAppConfig(runtime.settings.agentName),
+      url: chatAppPage(runtime.settings.project),
+    },
     suggested_account: suggestAccount(runtime.settings.agentName, user.email),
     can_manage_send_as: MAIL_SEND_ROLES.includes(runtime.settings.role),
     mcp: {

@@ -15,7 +15,7 @@ import { settingsFromEnv } from '../../../../dashboard/lib/server/runtime.mjs';
 import { ADMIN_COMMANDS } from '../../../../dashboard/lib/server/commands.mjs';
 import * as control from '../../../../agent/services/control/workspace-account.mjs';
 import { checkWorkspace, DELEGATION_PAGE } from '../../../../agent/services/control/workspace-check.mjs';
-import { WORKSPACE_SCOPES, workspaceScopesFor } from '../../../../agent/auth/workspace-scopes.mjs';
+import { WORKSPACE_SCOPES, CHAT_APP_AVATAR_URL, CHAT_APP_DESCRIPTION, workspaceScopesFor } from '../../../../agent/auth/workspace-scopes.mjs';
 import { fakeGoogle, CLIENT_ID, SIGNER } from '../../../agent/services/control/workspace-fakes.mjs';
 
 const admin = { email: 'admin@example.com', role: 'admin' };
@@ -123,6 +123,13 @@ test("the setup: the signer's client ID read from IAM as the dashboard, the scop
     users: 'https://admin.google.com/ac/users',
     delegation: 'https://admin.google.com/ac/owl/domainwidedelegation',
     chat_app: `https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=${SIGNER.split('@')[1].split('.')[0]}`,
+  });
+  assert.deepEqual(setup.chat_app, {
+    app_name: 'Ada Lovelace',
+    avatar_url: CHAT_APP_AVATAR_URL,
+    description: CHAT_APP_DESCRIPTION,
+    interactive_features: false,
+    url: setup.links.chat_app,
   });
   assert.equal(setup.links.delegation, DELEGATION_PAGE, 'the wizard and the check send admins to the same page');
   assert.equal(setup.suggested_account, 'ada.lovelace@example.com');
