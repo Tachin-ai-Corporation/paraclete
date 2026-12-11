@@ -234,4 +234,29 @@ test('dual-layer Core vs Pulse filtering, abstraction, and addons hub resolution
     resolveKnowledgeProjectId({}, 'local-1', { knowledge_desk: { installed: true, hub_project: 'hub-99' } }),
     'hub-99',
   );
+
+  // Notes preserved across upserts and searchable + surfaced in recall block
+  const withNotes = await upsertCompanySource(db, {
+    id: 'src_with_notes',
+    title: 'Data Classification Guide',
+    category: 'privacy',
+    knowledgeLayer: 'core',
+    content: '# Tiers\nConfidential data requires encryption.',
+    notes: [{ id: 'note_1', text: 'Exception: quarterly board packets use password-protected vault.', authorName: 'Reviewer', createdAt: '2026-12-10T10:00:00Z' }],
+  });
+  assert.equal(withNotes.notes.length, 1);
+
+  const reUpserted = await upsertCompanySource(db, {
+    id: 'src_with_notes',
+    title: 'Data Classification Guide',
+    category: 'privacy',
+    knowledgeLayer: 'core',
+    content: '# Tiers\nConfidential and restricted data requires encryption.',
+  });
+  assert.equal(reUpserted.notes.length, 1);
+
+  const noteHits = await searchCompanyKnowledge(db, { query: 'quarterly board packets' });
+  assert.equal(noteHits.length, 1);
+  assert.equal(noteHits[0].noteCount, 1);
+  assert.match(renderKnowledgeRecallBlock(noteHits), /quarterly board packets/);
 });

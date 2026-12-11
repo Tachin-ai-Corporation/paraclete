@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 
 export const USAGE = [
-  'Usage: kb-check-pii (--text "<text>" | --file <path>) [--redact-term <term> ...] [--redact-terms "<a,b>"] [--allow-org <term> ...] [--scrub] [--strict] [--json]',
+  'Usage: kb-check-pii (--text "<text>" | --file <path>) [--redact-term <term> ...] [--redact-terms "<a,b>"] [--allow-org <term> ...] [--allow-domain <domain> ...] [--scrub] [--strict] [--json]',
 ].join('\n');
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -29,6 +29,14 @@ function escapeRegExp(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function unfoldFoldedEmails(text) {
+  return String(text || '')
+    .replace(/(mailto:[^\r\n]*)((?:\r?\n[ \t]+[^\r\n\s>;,"']+)+)/gi, (_, head, tail) =>
+      head + tail.replace(/\r?\n[ \t]+/g, ''),
+    )
+    .replace(/([A-Za-z0-9._%+-]+)@\r?\n[ \t]+([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1@$2');
+}
+
 /**
  * Scans text for PII, counterparty identifiers, and prompt-injection patterns, optionally
  * returning scrubbed text and structured `piiDiff` entries.
@@ -37,11 +45,13 @@ function escapeRegExp(value) {
  * @param {object} [opts]
  * @param {string[]} [opts.redactTerms]
  * @param {string[]} [opts.allowOrgs]
+ * @param {string[]} [opts.allowDomains]
  * @returns {object}
  */
-export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [] } = {}) {
-  const input = String(text || '');
+export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [], allowDomains = [] } = {}) {
+  const input = unfoldFoldedEmails(text);
   const allowSet = new Set(allowOrgs.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean));
+  const allowDomainSet = new Set(allowDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
   const findings = [];
   const piiDiff = [];
   const seenDiff = new Set();
@@ -67,10 +77,12 @@ export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [] } = {})
     }
   }
 
-  for (const m of sanitizedText.matchAll(EMAIL_RE)) {
-    recordDiff(m[0], '[redacted-email]', 'email');
-  }
-  sanitizedText = sanitizedText.replace(EMAIL_RE, '[redacted-email]');
+  sanitizedText = sanitizedText.replace(EMAIL_RE, (email) => {
+    const domain = String(email.split('@')[1] || '').toLowerCase();
+    if (allowDomainSet.has(domain)) return email;
+    recordDiff(email, '[redacted-email]', 'email');
+    return '[redacted-email]';
+  });
 
   for (const m of sanitizedText.matchAll(SSN_RE)) {
     recordDiff(m[0], '[redacted-ssn]', 'ssn');
@@ -131,6 +143,7 @@ export function parseArgs(argv) {
         'redact-term': { type: 'string', multiple: true },
         'redact-terms': { type: 'string' },
         'allow-org': { type: 'string', multiple: true },
+        'allow-domain': { type: 'string', multiple: true },
         scrub: { type: 'boolean' },
         strict: { type: 'boolean' },
         json: { type: 'boolean' },
@@ -158,6 +171,7 @@ export function parseArgs(argv) {
     file: values.file,
     redactTerms,
     allowOrgs: (values['allow-org'] || []).map((s) => s.trim()).filter(Boolean),
+    allowDomains: (values['allow-domain'] || []).map((s) => s.trim()).filter(Boolean),
     scrub: values.scrub === true,
     strict: values.strict === true,
     json: values.json === true,
@@ -184,6 +198,7 @@ export async function main(argv, deps = {}) {
     const result = scanAndScrubPii(raw, {
       redactTerms: args.redactTerms,
       allowOrgs: args.allowOrgs,
+      allowDomains: args.allowDomains,
     });
     if (args.json) {
       stdout.write(`${JSON.stringify(result, null, 2)}\n`);

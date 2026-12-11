@@ -43,6 +43,15 @@ describe('knowledge-curation skill CLIs', () => {
     const code3 = await piiMain(['--text', 'Customer backups are purged within 30 days.', '--strict', '--json'], io3);
     assert.equal(code3, 0);
     assert.equal(JSON.parse(io3.getOut()).ok, true);
+
+    const ioFolded = captureIo();
+    const foldedText = 'ATTENDEE:mailto:assistant@\r\n example.org\nExternal contact: vendor@example.com';
+    const codeFolded = await piiMain(['--text', foldedText, '--allow-domain', 'example.org', '--json'], ioFolded);
+    assert.equal(codeFolded, 0);
+    const parsedFolded = JSON.parse(ioFolded.getOut());
+    assert.equal(parsedFolded.unredactedCount, 1);
+    assert.match(parsedFolded.sanitizedText, /assistant@example\.org/);
+    assert.doesNotMatch(parsedFolded.sanitizedText, /vendor@example\.com/);
   });
 
   test('kb-verify-quotes passes on exact verbatim match and fails on paraphrase', async () => {

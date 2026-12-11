@@ -147,6 +147,16 @@ export function parseArgs(argv) {
   };
 }
 
+function normalizeStagedProposal(proposal, category = '', layer = '') {
+  const clean = proposal && typeof proposal === 'object' ? { ...proposal } : {};
+  if (category && !clean.category) clean.category = category;
+  if (layer && !clean.knowledgeLayer) clean.knowledgeLayer = layer;
+  if (String(clean.ownerEmail || '').trim().toLowerCase() === '[redacted-email]') {
+    clean.ownerEmail = '';
+  }
+  return clean;
+}
+
 /**
  * Entry point for `kb-desk-stage`.
  *
@@ -193,9 +203,7 @@ export async function main(argv, deps = {}) {
     const options = parseJsonArg(args.optionsRaw, '--options-json', read);
 
     if (args.sub === 'create') {
-      const sanitizedProposal = proposal && typeof proposal === 'object' ? { ...proposal } : {};
-      if (args.category && !sanitizedProposal.category) sanitizedProposal.category = args.category;
-      if (args.layer && !sanitizedProposal.knowledgeLayer) sanitizedProposal.knowledgeLayer = args.layer;
+      const sanitizedProposal = normalizeStagedProposal(proposal, args.category, args.layer);
       const body = {
         submissionId: args.submissionId,
         actionType: args.actionType,
@@ -220,10 +228,7 @@ export async function main(argv, deps = {}) {
     if (args.summary) patch.executiveSummary = args.summary;
     if (args.category) patch.category = args.category;
     if (args.layer || proposal) {
-      patch.sanitizedProposal = {
-        ...(proposal && typeof proposal === 'object' ? proposal : {}),
-        ...(args.layer ? { knowledgeLayer: args.layer } : {}),
-      };
+      patch.sanitizedProposal = normalizeStagedProposal(proposal, '', args.layer || '');
     }
     if (piiDiff) patch.piiDiff = piiDiff;
     if (quoteVerification) patch.quoteVerification = quoteVerification;

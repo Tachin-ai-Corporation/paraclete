@@ -133,7 +133,8 @@ export async function main(argv, deps = {}) {
       const meta = h.hitType === 'precedent'
         ? `${layerTag}·PRECEDENT [${h.category}] approvedBy=${h.approvedBy || 'curator'} ref=${h.sourceRef || h.id}`
         : `${layerTag}·SOURCE [${h.category}] id=${h.id}${h.driveId ? ` drive=${h.driveId}` : ''}${h.isStale ? ` STALE(${h.ageDays}d)` : ''}`;
-      lines.push(`${i + 1}. ${meta} (score=${h.score})\n   ${h.title}${h.section ? ` — ${h.section}` : ''}\n   ${h.abstract || h.snippet}`);
+      const noteHint = Array.isArray(h.notes) && h.notes.length ? `\n   Notes (${h.notes.length}): ${h.notes.map((n) => n.text).join(' | ')}` : '';
+      lines.push(`${i + 1}. ${meta} (score=${h.score})\n   ${h.title}${h.section ? ` — ${h.section}` : ''}\n   ${h.abstract || h.snippet}${noteHint}`);
     }
     stdout.write(`${lines.join('\n')}\n`);
     return 0;
