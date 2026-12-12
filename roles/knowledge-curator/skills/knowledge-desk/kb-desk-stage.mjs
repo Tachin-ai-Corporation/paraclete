@@ -11,7 +11,7 @@ import { createKnowledgeDeskClient } from '../../../../agent/providers/knowledge
 export const USAGE = [
   'Usage: kb-desk-stage list [--status <pending|revision_requested|decided>] [--limit <n>] [--url <https://...>] [--json]',
   '       kb-desk-stage get <review-id> [--url <https://...>] [--json]',
-  '       kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_pulse_update|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale> --title "<title>" --summary "<text>" [--category <cat>] [--layer <core|pulse>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--duplicates-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]',
+  '       kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_pulse_update|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale|reject_submission> --title "<title>" --summary "<text>" [--category <cat>] [--layer <core|pulse>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--duplicates-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]',
   '       kb-desk-stage update <review-id> [--title "<title>"] [--summary "<text>"] [--category <cat>] [--layer <core|pulse>] [--proposal-json \'<json>\' | --proposal-file <path>] [--pii-diff-json \'<json>\'] [--quotes-json \'<json>\'] [--options-json \'<json>\'] [--recommended-option <id>] [--status <pending|revision_requested>] [--note "<text>"] [--url <https://...>] [--json]',
 ].join('\n');
 
@@ -22,6 +22,7 @@ const ACTION_TYPES = new Set([
   'merge_precedent',
   'resolve_contradiction',
   'retire_stale',
+  'reject_submission',
 ]);
 
 function parseJsonArg(raw, flagName, read) {
@@ -204,6 +205,7 @@ export async function main(argv, deps = {}) {
 
     if (args.sub === 'create') {
       const sanitizedProposal = normalizeStagedProposal(proposal, args.category, args.layer);
+      const recommendedOptionId = args.recommendedOptionId || (args.actionType === 'reject_submission' ? 'opt_reject' : '');
       const body = {
         submissionId: args.submissionId,
         actionType: args.actionType,
@@ -214,7 +216,7 @@ export async function main(argv, deps = {}) {
         ...(duplicateCandidates ? { duplicateCandidates } : {}),
         ...(quoteVerification ? { quoteVerification } : {}),
         ...(options ? { options } : {}),
-        ...(args.recommendedOptionId ? { recommendedOptionId: args.recommendedOptionId } : {}),
+        ...(recommendedOptionId ? { recommendedOptionId } : {}),
         ...(args.missionId ? { missionId: args.missionId } : {}),
       };
       const data = await client.stageReview(body);

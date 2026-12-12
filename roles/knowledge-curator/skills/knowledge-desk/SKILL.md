@@ -10,7 +10,7 @@ OIDC-authenticated operations against the optional `paraclete-knowledge-desk` ad
 
 - `kb-desk-stage list [--status <pending|revision_requested|decided>] [--limit <n>] [--url <https://...>] [--json]`
 - `kb-desk-stage get <review-id> [--url <https://...>] [--json]`
-- `kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_pulse_update|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale> --title "<title>" --summary "<text>" [--category <cat>] [--layer <core|pulse>] [--proposal-json '<json>' | --proposal-file <path>] [--pii-diff-json '<json>'] [--duplicates-json '<json>'] [--quotes-json '<json>'] [--options-json '<json>'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]`
+- `kb-desk-stage create --submission-id <id> --action-type <publish_new_source|publish_pulse_update|publish_new_precedent|merge_precedent|resolve_contradiction|retire_stale|reject_submission> --title "<title>" --summary "<text>" [--category <cat>] [--layer <core|pulse>] [--proposal-json '<json>' | --proposal-file <path>] [--pii-diff-json '<json>'] [--duplicates-json '<json>'] [--quotes-json '<json>'] [--options-json '<json>'] [--recommended-option <id>] [--mission-id <id>] [--url <https://...>] [--json]`
 - `kb-desk-stage update <review-id> [--title "<title>"] [--summary "<text>"] [--category <cat>] [--layer <core|pulse>] [--proposal-json '<json>' | --proposal-file <path>] [--pii-diff-json '<json>'] [--quotes-json '<json>'] [--options-json '<json>'] [--recommended-option <id>] [--status <pending|revision_requested>] [--note "<text>"] [--url <https://...>] [--json]`
 
 - `kb-desk-conflict list [--status <open|resolved|dismissed>] [--limit <n>] [--url <https://...>] [--json]`

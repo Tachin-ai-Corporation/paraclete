@@ -97,6 +97,20 @@ describe('knowledge-desk skill CLIs', () => {
       '--json',
     ], { ...captureIo(), client: ownerCleanClient }), 0);
     assert.equal(stageCalls[0].sanitizedProposal.ownerEmail, '');
+
+    const rejectCalls = [];
+    const rejectClient = { stageReview: async (b) => { rejectCalls.push(b); return { ok: true, review: { id: 'rev_rej_1' } }; } };
+    assert.equal(await stageMain([
+      'create',
+      '--submission-id', 'sub_noise',
+      '--action-type', 'reject_submission',
+      '--title', 'Reject Unsolicited Pitch',
+      '--summary', 'Unsolicited sales outreach with no organizational knowledge.',
+      '--proposal-json', '{"rejectionReason":"Unsolicited outreach"}',
+      '--json',
+    ], { ...captureIo(), client: rejectClient }), 0);
+    assert.equal(rejectCalls[0].actionType, 'reject_submission');
+    assert.equal(rejectCalls[0].recommendedOptionId, 'opt_reject');
   });
 
   test('kb-desk-engage due, send, and collect dispatch peer check-ins cleanly', async () => {
