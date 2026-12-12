@@ -8,11 +8,12 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createDriveClient, parseDriveLink } from '../../agent/providers/drive.mjs';
+import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
 import {
   archiveCompanySource,
   getCompanySource,
   listCompanySources,
-  resolveKnowledgeProjectId,
+  resolveKnowledgeHub,
   upsertCompanySource,
 } from '../../agent/work/company-knowledge.mjs';
 import { syncDriveTarget } from '../../agent/work/company-knowledge-sync.mjs';
@@ -82,8 +83,26 @@ async function openKbDb(runtime) {
     runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
     runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
   ]);
-  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
+  const { projectId: project } = await resolveKnowledgeHub({
+    db: runtime.db,
+    settingsDoc,
+    addonsDoc,
+    localProject: runtime.instance.project,
+    getAccessToken: runtime.getAccessToken,
+    fetch: runtime.fetch,
+  });
   return typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db;
+}
+
+async function resolveOptionalHubClient(runtime, deps = {}) {
+  if (deps.kbDb && !deps.client) return null;
+  if (deps.client) return deps.client;
+  try {
+    const hubConfig = await resolveKnowledgeDeskConfig({ runtime });
+    return createKnowledgeDeskClient({ runtime, url: hubConfig.apiUrl, fetch: deps.fetch, getIdToken: deps.getIdToken });
+  } catch {
+    return null;
+  }
 }
 
 export async function main(argv, deps = {}) {
@@ -95,10 +114,26 @@ export async function main(argv, deps = {}) {
 
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
-    const kbDb = deps.kbDb || await openKbDb(runtime);
+    const hubClient = await resolveOptionalHubClient(runtime, deps);
 
     if (args.sub === 'list') {
-      const sources = await listCompanySources(kbDb, { category: args.category, layer: args.layer, includeArchived: args.includeArchived });
+      let sources = null;
+      if (hubClient) {
+        try {
+          const res = await hubClient.listSources({
+            ...(args.category ? { category: args.category } : {}),
+            ...(args.layer ? { layer: args.layer } : {}),
+            ...(args.includeArchived ? { includeArchived: '1' } : {}),
+          });
+          sources = res?.sources || [];
+        } catch {
+          sources = null;
+        }
+      }
+      if (!sources) {
+        const kbDb = deps.kbDb || await openKbDb(runtime);
+        sources = await listCompanySources(kbDb, { category: args.category, layer: args.layer, includeArchived: args.includeArchived });
+      }
       if (args.json) {
         stdout.write(`${JSON.stringify({ count: sources.length, sources: sources.map(({ chunks: _c, ...meta }) => meta) }, null, 2)}\n`);
         return 0;
@@ -112,14 +147,35 @@ export async function main(argv, deps = {}) {
     }
 
     if (args.sub === 'get') {
-      const src = await getCompanySource(kbDb, args.id);
+      let src = null;
+      if (hubClient) {
+        try {
+          const res = await hubClient.getSource(args.id);
+          src = res?.source || null;
+        } catch {
+          src = null;
+        }
+      }
+      if (!src) {
+        const kbDb = deps.kbDb || await openKbDb(runtime);
+        src = await getCompanySource(kbDb, args.id);
+      }
       if (!src) { stderr.write(`kb-sources: source '${args.id}' not found\n`); return 1; }
+      const gcsBlock = Array.isArray(src.gcsObjects) && src.gcsObjects.length
+        ? `\nOriginals: ${src.gcsObjects.join(', ')}`
+        : '';
+      const webBlock = src.webViewLink ? `\nLink: ${src.webViewLink}` : '';
+      const factsBlock = Array.isArray(src.keyFacts) && src.keyFacts.length
+        ? `\n\n## Key Facts\n${src.keyFacts.map((f) => `- ${f}`).join('\n')}`
+        : '';
       const notesBlock = Array.isArray(src.notes) && src.notes.length
         ? `\n\n## Reviewer Notes (${src.notes.length})\n${src.notes.map((n) => `- [${n.authorName || n.authorEmail || 'reviewer'}]: ${n.text}`).join('\n')}`
         : '';
-      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}\n\n${(src.chunks || []).map((c) => `## ${c.section}\n${c.text}`).join('\n\n')}${notesBlock}`}\n`);
+      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Layer: ${src.knowledgeLayer || 'core'} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}${webBlock}${gcsBlock}${src.abstract ? `\nAbstract: ${src.abstract}` : ''}${factsBlock}\n\n${(src.chunks || []).map((c) => `## ${c.section}\n${c.text}`).join('\n\n')}${notesBlock}`}\n`);
       return 0;
     }
+
+    const kbDb = deps.kbDb || await openKbDb(runtime);
 
     if (args.sub === 'archive') {
       const archived = await archiveCompanySource(kbDb, args.id);

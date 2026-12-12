@@ -5,9 +5,10 @@
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
+import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
 import {
   listCompanyPrecedents,
-  resolveKnowledgeProjectId,
+  resolveKnowledgeHub,
   retireCompanyPrecedent,
   upsertCompanyPrecedent,
 } from '../../agent/work/company-knowledge.mjs';
@@ -77,15 +78,38 @@ export async function main(argv, deps = {}) {
 
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
-    const [settingsDoc, addonsDoc] = await Promise.all([
-      runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
-      runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
-    ]);
-    const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
-    const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
 
     if (args.sub === 'list') {
-      const precedents = await listCompanyPrecedents(kbDb, { category: args.category, includeRetired: args.includeRetired });
+      let precedents = null;
+      if (!deps.kbDb) {
+        try {
+          const hubConfig = await resolveKnowledgeDeskConfig({ runtime });
+          const client = deps.client || createKnowledgeDeskClient({ runtime, url: hubConfig.apiUrl, fetch: deps.fetch, getIdToken: deps.getIdToken });
+          const res = await client.listPrecedents({
+            ...(args.category ? { category: args.category } : {}),
+            ...(args.includeRetired ? { includeRetired: '1' } : {}),
+          });
+          precedents = res?.precedents || [];
+        } catch {
+          precedents = null;
+        }
+      }
+      if (!precedents) {
+        const [settingsDoc, addonsDoc] = await Promise.all([
+          runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
+          runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+        ]);
+        const { projectId: project } = await resolveKnowledgeHub({
+          db: runtime.db,
+          settingsDoc,
+          addonsDoc,
+          localProject: runtime.instance.project,
+          getAccessToken: runtime.getAccessToken,
+          fetch: runtime.fetch,
+        });
+        const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
+        precedents = await listCompanyPrecedents(kbDb, { category: args.category, includeRetired: args.includeRetired });
+      }
       if (args.json) {
         stdout.write(`${JSON.stringify({ count: precedents.length, precedents }, null, 2)}\n`);
         return 0;
@@ -97,6 +121,20 @@ export async function main(argv, deps = {}) {
       stdout.write(`${precedents.map((p) => `- ${p.id} [${p.category}] ${p.question} => ${p.approvedAnswer} (approvedBy=${p.approvedBy || 'system'})`).join('\n')}\n`);
       return 0;
     }
+
+    const [settingsDoc, addonsDoc] = await Promise.all([
+      runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
+      runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
+    ]);
+    const { projectId: project } = await resolveKnowledgeHub({
+      db: runtime.db,
+      settingsDoc,
+      addonsDoc,
+      localProject: runtime.instance.project,
+      getAccessToken: runtime.getAccessToken,
+      fetch: runtime.fetch,
+    });
+    const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
 
     if (args.sub === 'retire') {
       const retired = await retireCompanyPrecedent(kbDb, args.id, { reason: args.reason });

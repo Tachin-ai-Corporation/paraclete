@@ -10,7 +10,7 @@ import {
   KNOWLEDGE_CATEGORIES,
   listCompanyPrecedents,
   listCompanySources,
-  resolveKnowledgeProjectId,
+  resolveKnowledgeHub,
 } from '../../agent/work/company-knowledge.mjs';
 
 export const USAGE = 'Usage: kb-status [--url <https://...>] [--json]';
@@ -95,7 +95,14 @@ export async function main(argv, deps = {}) {
       runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
       runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
     ]);
-    const kbProject = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
+    const { projectId: kbProject } = await resolveKnowledgeHub({
+      db: runtime.db,
+      settingsDoc,
+      addonsDoc,
+      localProject: runtime.instance.project,
+      getAccessToken: runtime.getAccessToken,
+      fetch: runtime.fetch,
+    });
     const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(kbProject) : runtime.db);
     const [sources, precedents] = await Promise.all([
       listCompanySources(kbDb),

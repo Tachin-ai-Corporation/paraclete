@@ -19,7 +19,7 @@ import {
 } from './context-maintenance.mjs';
 import { renderResources, resourceKey } from '../../work/resource-ledger.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
-import { renderKnowledgeRecallBlock, resolveKnowledgeProjectId, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
+import { renderKnowledgeRecallBlock, resolveKnowledgeHub, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
 
 /** The markers around the candidates recall hands the memory organ; its prompt and skill name them. */
 export const PRELOADED_START = '--- PRE-LOADED MEMORY DATA ---';
@@ -238,7 +238,15 @@ export function createMemory({
             db.read(`${COLLECTIONS.config}/settings`).catch(() => null),
             db.read(`${COLLECTIONS.config}/addons`).catch(() => null),
           ]);
-          const kbProject = resolveKnowledgeProjectId(settingsDoc, null, addonsDoc);
+          const { projectId: kbProject } = await resolveKnowledgeHub({
+            db,
+            settingsDoc,
+            addonsDoc,
+            localProject: db.projectId || '',
+            getAccessToken: db.getAccessToken,
+            fetch: db.fetch,
+            now: () => now,
+          });
           if (kbProject) kbDb = db.forProject(kbProject);
         }
         const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now: () => now });

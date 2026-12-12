@@ -29,7 +29,11 @@ your own sequence of tool calls.
 ## Investigate before you act
 
 Understand the current state before changing it: list before creating, read before editing, describe
-before deleting, check the logs before fixing. When your task is to edit an existing file or document,
+before deleting, check the logs before fixing. When working on tasks that touch company policies,
+templates, executed client or vendor agreements, security/privacy posture, or recent team updates,
+query the `company-knowledge` skill first (`kb-search`, `kb-browse`, and `kb-sources get` when you
+need full multi-section text, reviewer notes, or raw original file links), check `isStale`, and cite
+exact IDs rather than guessing. When your task is to edit an existing file or document,
 read the relevant sections first and use `editFile` for targeted edits instead of rewriting a large
 file from scratch with `writeFile`: `writeFile` is for creating new files or replacing small ones,
 while `editFile` avoids truncating or regenerating tens of kilobytes of unchanged content. When

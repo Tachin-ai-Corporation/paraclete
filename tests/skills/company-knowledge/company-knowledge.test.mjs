@@ -203,6 +203,46 @@ test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub an
     out = makeStream();
     assert.equal(await kbPrecedentMain(['list', '--json'], { runtime: addonsRuntime, stdout: out, stderr: err }), 0);
     assert.equal(hubProjectsSeen[0], 'hub-addons-proj');
+
+    // kb-sources list/get and kb-precedent list query Knowledge Desk Hub over client when available
+    fakeHubClient.listSources = async (q) => ({
+      sources: q.category === 'legal'
+        ? [{ id: 'src_contract_acme', title: 'Acme Corp MSA (Executed)', category: 'legal', kind: 'manual_doc', knowledgeLayer: 'core' }]
+        : [],
+    });
+    fakeHubClient.getSource = async (id) => ({
+      source: {
+        id,
+        title: 'Acme Corp MSA (Executed)',
+        category: 'legal',
+        kind: 'manual_doc',
+        knowledgeLayer: 'core',
+        isStale: false,
+        webViewLink: 'https://kb.example.com/knowledge?id=src_contract_acme',
+        gcsObjects: ['gs://kb-originals/acme-msa.pdf'],
+        abstract: 'Executed MSA with Acme Corp effective Jan 2026.',
+        keyFacts: ['Liability cap: 12 months fees', 'Payment terms: Net 30'],
+        chunks: [{ section: 'Limitation of Liability', text: 'Aggregate liability shall not exceed fees paid in the prior 12 months.' }],
+        notes: [{ authorName: 'General Counsel', text: 'Signed PDF archived under legal core.' }],
+      },
+    });
+    fakeHubClient.listPrecedents = async () => ({
+      precedents: [{ id: 'prec_legal_1', category: 'legal', question: 'Standard liability cap?', approvedAnswer: '12 months trailing fees.' }],
+    });
+
+    out = makeStream();
+    assert.equal(await kbSourcesMain(['list', '--layer', 'core', '--category', 'legal', '--json'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(JSON.parse(out.text()).sources[0].id, 'src_contract_acme');
+
+    out = makeStream();
+    assert.equal(await kbSourcesMain(['get', 'src_contract_acme'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.match(out.text(), /Originals: gs:\/\/kb-originals\/acme-msa\.pdf/);
+    assert.match(out.text(), /Liability cap: 12 months fees/);
+    assert.match(out.text(), /Signed PDF archived under legal core\./);
+
+    out = makeStream();
+    assert.equal(await kbPrecedentMain(['list', '--category', 'legal', '--json'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.equal(JSON.parse(out.text()).precedents[0].id, 'prec_legal_1');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

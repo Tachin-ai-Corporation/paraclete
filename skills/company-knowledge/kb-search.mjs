@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
-import { resolveKnowledgeProjectId, searchCompanyKnowledge } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub, searchCompanyKnowledge } from '../../agent/work/company-knowledge.mjs';
 
 export const USAGE = 'Usage: kb-search <query> [--layer <all|core|pulse>] [--category <category>] [--kind <all|sources|precedents>] [--fresh-only] [--days <n>] [--limit <n>] [--url <https://...>] [--json]';
 
@@ -65,7 +65,14 @@ export async function openKbDb(runtime) {
     runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
     runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
   ]);
-  const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
+  const { projectId: project } = await resolveKnowledgeHub({
+    db: runtime.db,
+    settingsDoc,
+    addonsDoc,
+    localProject: runtime.instance.project,
+    getAccessToken: runtime.getAccessToken,
+    fetch: runtime.fetch,
+  });
   return typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db;
 }
 

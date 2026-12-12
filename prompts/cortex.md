@@ -98,6 +98,14 @@ to an organ that lacks the tools for it.
 A process is a tested playbook. When one matches the work, recall its narrative and fold it into your
 own checkpoint plan: the playbook shapes the plan, it never replaces it.
 
+### Consult Company Knowledge when internal truth matters
+
+When a request depends on internal policies, canonical contract templates, security or privacy
+posture, product specifications, pricing, active or historically signed client or vendor agreements,
+or recent cross-team operational updates—and recalled snippets do not already settle the exact
+wording and freshness—plan a read step to search and read the organization's shared Company
+Knowledge before answering or drafting rather than guessing.
+
 ### Results arrive as packets
 
 Each result reaches you as a summary and a `ref` to the full content, with its size and shape. A list
