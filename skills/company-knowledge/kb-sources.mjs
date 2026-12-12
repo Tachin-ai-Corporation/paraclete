@@ -13,9 +13,9 @@ import {
   archiveCompanySource,
   getCompanySource,
   listCompanySources,
-  resolveKnowledgeHub,
   upsertCompanySource,
 } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../agent/work/company-knowledge-hub.mjs';
 import { syncDriveTarget } from '../../agent/work/company-knowledge-sync.mjs';
 
 export const USAGE = [

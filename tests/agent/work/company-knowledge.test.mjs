@@ -6,6 +6,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearKnowledgeHubCache, discoverKnowledgeHubProject } from '../../../agent/providers/addon-client.mjs';
+import { resolveKnowledgeHub } from '../../../agent/work/company-knowledge-hub.mjs';
 import {
   abstractDocument,
   chunkDocumentText,
@@ -14,7 +15,6 @@ import {
   parseCsvRows,
   parseQaRows,
   renderKnowledgeRecallBlock,
-  resolveKnowledgeHub,
   resolveKnowledgeProjectId,
   sanitizePrecedentText,
   searchCompanyKnowledge,

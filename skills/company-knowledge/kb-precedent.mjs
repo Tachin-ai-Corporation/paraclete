@@ -8,10 +8,10 @@ import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
 import {
   listCompanyPrecedents,
-  resolveKnowledgeHub,
   retireCompanyPrecedent,
   upsertCompanyPrecedent,
 } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../agent/work/company-knowledge-hub.mjs';
 
 export const USAGE = [
   'Usage: kb-precedent list [--category <category>] [--include-retired] [--json]',

@@ -9,8 +9,8 @@ import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../age
 import {
   listCompanyPrecedents,
   listCompanySources,
-  resolveKnowledgeHub,
 } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../agent/work/company-knowledge-hub.mjs';
 
 export const USAGE = 'Usage: kb-browse [--layer <all|core|pulse>] [--category <category>] [--kind <all|sources|precedents>] [--days <n>] [--limit <n>] [--url <https://...>] [--json]';
 

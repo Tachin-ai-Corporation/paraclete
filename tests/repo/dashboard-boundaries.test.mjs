@@ -38,6 +38,38 @@ const packageName = (spec) => (spec.startsWith('@') ? spec.split('/').slice(0, 2
 
 const isClient = (source) => /^\s*['"]use client['"];?/m.test(source.split('\n').find((line) => line.trim() && !line.trim().startsWith('//')) || '');
 
+/** Walks dashboard/ and all reachable relative agent/ modules to catch transitive imports outside SHARED/Dockerfile. */
+function collectReachableAgentTargets() {
+  const seen = new Set(files);
+  const queue = [...files];
+  const bad = [];
+  const pkgs = new Set();
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const spec of specifiers(readRepoFile(cur))) {
+      if (spec.startsWith('node:')) continue;
+      const target = resolve(cur, spec);
+      if (target === null) continue;
+      if (cur.startsWith('dashboard/') && (target.startsWith('dashboard/') || target.startsWith('config/'))) {
+        continue;
+      }
+      const m = /^agent\/([^/]+)\//.exec(target);
+      if (m) {
+        pkgs.add(m[1]);
+        if (!SHARED.test(target)) {
+          bad.push(`${cur}: transitively imports ${target}`);
+        } else if (!seen.has(target)) {
+          seen.add(target);
+          queue.push(target);
+        }
+      } else if (cur.startsWith('agent/') && target.startsWith('config/')) {
+        if (!SHARED.test(target)) bad.push(`${cur}: transitively imports ${target}`);
+      }
+    }
+  }
+  return { bad, pkgs };
+}
+
 test('the dashboard imports only its own code, the shared agent libraries and declared packages', () => {
   const violations = [];
   for (const path of files) {
@@ -52,7 +84,8 @@ test('the dashboard imports only its own code, the shared agent libraries and de
       if (!SHARED.test(target)) violations.push(`${path}: imports ${target}`);
     }
   }
-  assert.deepEqual(violations, []);
+  const transitive = collectReachableAgentTargets();
+  assert.deepEqual([...violations, ...transitive.bad], []);
 });
 
 test('code the browser runs never imports the server libraries', () => {
@@ -84,14 +117,7 @@ test('the server libraries never import client code', () => {
 });
 
 test('the image copies in every agent package the dashboard imports', () => {
-  const imported = new Set();
-  for (const path of files) {
-    for (const spec of specifiers(readRepoFile(path))) {
-      const target = resolve(path, spec);
-      const m = target && /^agent\/([^/]+)\//.exec(target);
-      if (m) imported.add(m[1]);
-    }
-  }
+  const { pkgs: imported } = collectReachableAgentTargets();
   const copied = new Set([...readRepoFile('dashboard/Dockerfile').matchAll(/^COPY agent\/([a-z-]+) agent\/\1$/gm)].map((m) => m[1]));
   assert.deepEqual([...imported].filter((pkg) => !copied.has(pkg)).sort(), [], 'dashboard/Dockerfile must COPY each of these');
 });

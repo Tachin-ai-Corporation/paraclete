@@ -7,7 +7,6 @@
 
 import { createHash } from 'node:crypto';
 import { COLLECTIONS } from '../storage/collections.mjs';
-import { discoverKnowledgeHubProject } from '../providers/addon-client.mjs';
 
 export const KNOWLEDGE_LAYERS = Object.freeze(['core', 'pulse']);
 
@@ -323,36 +322,6 @@ export function resolveKnowledgeProjectId(settingsDoc, localProjectId, addonsDoc
   const hub = hubFromSettings || hubFromAddons;
   if (hub && /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(hub)) return hub;
   return String(localProjectId || '').trim();
-}
-
-/**
- * Resolves the active Company Knowledge Hub project, falling back to automatic CRM discovery of an
- * accessible `labels.paraclete:knowledge-curator` instance when no explicit setting exists locally.
- */
-export async function resolveKnowledgeHub({
-  db = null,
-  settingsDoc = null,
-  addonsDoc = null,
-  localProject = '',
-  getAccessToken = null,
-  fetch = globalThis.fetch,
-  now = Date.now,
-} = {}) {
-  const explicit = resolveKnowledgeProjectId(settingsDoc, localProject, addonsDoc);
-  if ((explicit && explicit !== localProject) || addonsDoc?.knowledge_desk?.installed === true) {
-    return { projectId: explicit, addonsDoc };
-  }
-  const discovered = await discoverKnowledgeHubProject({
-    db,
-    getAccessToken,
-    fetch,
-    localProject,
-    now,
-  }).catch(() => null);
-  if (discovered?.projectId) {
-    return { projectId: discovered.projectId, addonsDoc: discovered.addons };
-  }
-  return { projectId: explicit, addonsDoc };
 }
 
 export function sourceIdFromDriveId(driveId) {
