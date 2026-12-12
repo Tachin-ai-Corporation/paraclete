@@ -5,6 +5,7 @@ import { COLLECTIONS } from '../../../agent/storage/collections.mjs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { clearKnowledgeHubCache, discoverKnowledgeHubProject } from '../../../agent/providers/addon-client.mjs';
 import {
   abstractDocument,
   chunkDocumentText,
@@ -13,6 +14,7 @@ import {
   parseCsvRows,
   parseQaRows,
   renderKnowledgeRecallBlock,
+  resolveKnowledgeHub,
   resolveKnowledgeProjectId,
   sanitizePrecedentText,
   searchCompanyKnowledge,
@@ -259,4 +261,56 @@ test('dual-layer Core vs Pulse filtering, abstraction, and addons hub resolution
   assert.equal(noteHits.length, 1);
   assert.equal(noteHits[0].noteCount, 1);
   assert.match(renderKnowledgeRecallBlock(noteHits), /quarterly board packets/);
+
+  // Long contract/document chunking indexes up to 64 sections without truncating at 24
+  const longDoc = Array.from({ length: 40 }, (_, i) => `## Clause ${i + 1}\nLiability terms, confidentiality obligations, and governing covenants for section ${i + 1} apply.`).join('\n\n');
+  const chunkedLong = chunkDocumentText(longDoc);
+  assert.equal(chunkedLong.chunks.length, 40);
+
+  // Zero-config CRM auto-discovery resolves central Knowledge Hub project & caches safely
+  clearKnowledgeHubCache();
+  try {
+    const remoteAddons = {
+      knowledge_desk: { installed: true, worker_url: 'https://kb-crm.example.com', url: 'https://kb-ui.example.com' },
+    };
+    const fakeHubDb = {
+      forProject(pid) {
+        return {
+          async read(p) {
+            return pid === 'hub-crm-01' && p === 'config/addons' ? remoteAddons : null;
+          },
+        };
+      },
+      async read() { return null; },
+    };
+    const fakeFetch = async (url) => {
+      assert.match(String(url), /cloudresourcemanager\.googleapis\.com\/v3\/projects:search/);
+      return {
+        ok: true,
+        async json() {
+          return { projects: [{ projectId: 'hub-crm-01', lifecycleState: 'ACTIVE' }] };
+        },
+      };
+    };
+    const discovered = await discoverKnowledgeHubProject({
+      db: fakeHubDb,
+      getAccessToken: async () => 'oauth-tok',
+      fetch: fakeFetch,
+      localProject: 'spoke-01',
+    });
+    assert.equal(discovered?.projectId, 'hub-crm-01');
+
+    const resolvedHub = await resolveKnowledgeHub({
+      db: fakeHubDb,
+      settingsDoc: {},
+      addonsDoc: {},
+      localProject: 'spoke-01',
+      getAccessToken: async () => 'oauth-tok',
+      fetch: fakeFetch,
+    });
+    assert.equal(resolvedHub.projectId, 'hub-crm-01');
+    assert.equal(resolvedHub.addonsDoc?.knowledge_desk?.worker_url, 'https://kb-crm.example.com');
+  } finally {
+    clearKnowledgeHubCache();
+  }
 });

@@ -428,6 +428,8 @@ export function createClient(config) {
     del,
     readDoc,
     commit,
+    getAccessToken,
+    fetch,
     forProject: (projectId) => (projectId && projectId !== config.projectId
       ? createClient({ ...config, projectId })
       : self),

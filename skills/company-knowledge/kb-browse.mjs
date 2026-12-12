@@ -9,7 +9,7 @@ import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../age
 import {
   listCompanyPrecedents,
   listCompanySources,
-  resolveKnowledgeProjectId,
+  resolveKnowledgeHub,
 } from '../../agent/work/company-knowledge.mjs';
 
 export const USAGE = 'Usage: kb-browse [--layer <all|core|pulse>] [--category <category>] [--kind <all|sources|precedents>] [--days <n>] [--limit <n>] [--url <https://...>] [--json]';
@@ -79,7 +79,14 @@ export async function main(argv, deps = {}) {
         runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null),
         runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null),
       ]);
-      const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
+      const { projectId: project } = await resolveKnowledgeHub({
+        db: runtime.db,
+        settingsDoc,
+        addonsDoc,
+        localProject: runtime.instance.project,
+        getAccessToken: runtime.getAccessToken,
+        fetch: runtime.fetch,
+      });
       const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
       const [sources, precedents] = await Promise.all([
         args.kind === 'precedents' ? [] : listCompanySources(kbDb, { category: args.category, layer: args.layer, sinceDays: args.days }),

@@ -9,6 +9,64 @@ const METADATA_IDENTITY_URL =
 const REFRESH_MARGIN_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const HUB_DISCOVERY_TTL_MS = 10 * 60_000;
+
+let hubDiscoveryCache = new Map();
+
+/** Clears cached cross-project Knowledge Hub discovery results (used in tests). */
+export function clearKnowledgeHubCache() {
+  hubDiscoveryCache.clear();
+}
+
+/**
+ * Discovers the organization's active `knowledge-curator` Paraclete project with `knowledge_desk`
+ * installed via Cloud Resource Manager (`labels.paraclete:knowledge-curator`) and cross-project
+ * Firestore `config/addons` inspection.
+ */
+export async function discoverKnowledgeHubProject({
+  db = null,
+  getAccessToken = null,
+  fetch = globalThis.fetch,
+  localProject = '',
+  now = Date.now,
+} = {}) {
+  if (typeof getAccessToken !== 'function' || typeof db?.forProject !== 'function') return null;
+  const cacheKey = `${localProject || '_default'}`;
+  const nowMs = typeof now === 'function' ? now() : Date.now();
+  const cached = hubDiscoveryCache.get(cacheKey);
+  if (cached && nowMs - cached.at < HUB_DISCOVERY_TTL_MS) return cached.value;
+
+  let found = null;
+  try {
+    const token = await getAccessToken();
+    if (token) {
+      const url = `https://cloudresourcemanager.googleapis.com/v3/projects:search?query=${encodeURIComponent('labels.paraclete:knowledge-curator')}&pageSize=20`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const candidates = Array.isArray(data?.projects) ? data.projects : [];
+        for (const p of candidates) {
+          if (p?.lifecycleState && p.lifecycleState !== 'ACTIVE') continue;
+          const pid = String(p?.projectId || '').trim();
+          if (!pid || pid === localProject) continue;
+          const addons = await db.forProject(pid).read('config/addons').catch(() => null);
+          if (addons?.knowledge_desk?.installed === true) {
+            found = { projectId: pid, addons };
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    found = null;
+  }
+
+  hubDiscoveryCache.set(cacheKey, { at: nowMs, value: found });
+  return found;
+}
 
 /**
  * Normalizes an HTTP(S) base URL without trailing slashes, or returns an empty string if invalid.
@@ -85,6 +143,14 @@ export async function resolveAddonConfig({
         const hubHit = pickEntry(hubDoc);
         if (hubHit) return hubHit;
       }
+      const discovered = await discoverKnowledgeHubProject({
+        db: runtime.db,
+        getAccessToken: runtime.getAccessToken,
+        fetch: runtime.fetch,
+        localProject: runtime.instance?.project || '',
+      }).catch(() => null);
+      const discHit = discovered ? pickEntry(discovered.addons) : null;
+      if (discHit) return discHit;
     }
   }
 

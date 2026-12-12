@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 
 export const USAGE = [
-  'Usage: kb-check-pii (--text "<text>" | --file <path>) [--redact-term <term> ...] [--redact-terms "<a,b>"] [--allow-org <term> ...] [--allow-domain <domain> ...] [--scrub] [--strict] [--json]',
+  'Usage: kb-check-pii (--text "<text>" | --file <path>) [--mode <precedent|source>] [--redact-term <term> ...] [--redact-terms "<a,b>"] [--allow-org <term> ...] [--allow-domain <domain> ...] [--scrub] [--strict] [--json]',
 ].join('\n');
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -43,13 +43,15 @@ function unfoldFoldedEmails(text) {
  *
  * @param {string} text
  * @param {object} [opts]
+ * @param {'precedent'|'source'} [opts.mode]
  * @param {string[]} [opts.redactTerms]
  * @param {string[]} [opts.allowOrgs]
  * @param {string[]} [opts.allowDomains]
  * @returns {object}
  */
-export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [], allowDomains = [] } = {}) {
+export function scanAndScrubPii(text, { mode = 'precedent', redactTerms = [], allowOrgs = [], allowDomains = [] } = {}) {
   const input = unfoldFoldedEmails(text);
+  const cleanMode = mode === 'source' ? 'source' : 'precedent';
   const allowSet = new Set(allowOrgs.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean));
   const allowDomainSet = new Set(allowDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
   const findings = [];
@@ -77,33 +79,35 @@ export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [], allowD
     }
   }
 
-  sanitizedText = sanitizedText.replace(EMAIL_RE, (email) => {
-    const domain = String(email.split('@')[1] || '').toLowerCase();
-    if (allowDomainSet.has(domain)) return email;
-    recordDiff(email, '[redacted-email]', 'email');
-    return '[redacted-email]';
-  });
-
   for (const m of sanitizedText.matchAll(SSN_RE)) {
     recordDiff(m[0], '[redacted-ssn]', 'ssn');
   }
   sanitizedText = sanitizedText.replace(SSN_RE, '[redacted-ssn]');
 
-  for (const m of sanitizedText.matchAll(EIN_RE)) {
-    recordDiff(m[0], '[redacted-ein]', 'ein');
-  }
-  sanitizedText = sanitizedText.replace(EIN_RE, '[redacted-ein]');
+  if (cleanMode === 'precedent') {
+    sanitizedText = sanitizedText.replace(EMAIL_RE, (email) => {
+      const domain = String(email.split('@')[1] || '').toLowerCase();
+      if (allowDomainSet.has(domain)) return email;
+      recordDiff(email, '[redacted-email]', 'email');
+      return '[redacted-email]';
+    });
 
-  for (const m of sanitizedText.matchAll(PHONE_RE)) {
-    recordDiff(m[0], '[redacted-phone]', 'phone');
-  }
-  sanitizedText = sanitizedText.replace(PHONE_RE, '[redacted-phone]');
+    for (const m of sanitizedText.matchAll(EIN_RE)) {
+      recordDiff(m[0], '[redacted-ein]', 'ein');
+    }
+    sanitizedText = sanitizedText.replace(EIN_RE, '[redacted-ein]');
 
-  for (const m of sanitizedText.matchAll(ORG_RE)) {
-    const candidate = m[1].trim();
-    if (allowSet.has(candidate.toLowerCase())) continue;
-    recordDiff(candidate, '[counterparty]', 'counterparty_entity');
-    sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(candidate), 'g'), '[counterparty]');
+    for (const m of sanitizedText.matchAll(PHONE_RE)) {
+      recordDiff(m[0], '[redacted-phone]', 'phone');
+    }
+    sanitizedText = sanitizedText.replace(PHONE_RE, '[redacted-phone]');
+
+    for (const m of sanitizedText.matchAll(ORG_RE)) {
+      const candidate = m[1].trim();
+      if (allowSet.has(candidate.toLowerCase())) continue;
+      recordDiff(candidate, '[counterparty]', 'counterparty_entity');
+      sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(candidate), 'g'), '[counterparty]');
+    }
   }
 
   const injectionMatches = [];
@@ -115,6 +119,7 @@ export function scanAndScrubPii(text, { redactTerms = [], allowOrgs = [], allowD
   const unredactedCount = findings.length;
   const promptInjectionHit = injectionMatches.length > 0;
   return {
+    mode: cleanMode,
     ok: unredactedCount === 0 && !promptInjectionHit,
     unredactedCount,
     findings,
@@ -138,6 +143,7 @@ export function parseArgs(argv) {
       args: argv,
       allowPositionals: false,
       options: {
+        mode: { type: 'string' },
         text: { type: 'string' },
         file: { type: 'string' },
         'redact-term': { type: 'string', multiple: true },
@@ -161,12 +167,17 @@ export function parseArgs(argv) {
   if (values.text !== undefined && values.file !== undefined) {
     return { error: 'use either --text or --file, not both' };
   }
+  const mode = values.mode ? String(values.mode).trim().toLowerCase() : 'precedent';
+  if (!['precedent', 'source'].includes(mode)) {
+    return { error: '--mode must be precedent or source' };
+  }
   const redactTerms = [
     ...(values['redact-term'] || []),
     ...(values['redact-terms'] ? values['redact-terms'].split(/[,;]+/) : []),
   ].map((s) => s.trim()).filter(Boolean);
 
   return {
+    mode,
     text: values.text,
     file: values.file,
     redactTerms,
@@ -196,6 +207,7 @@ export async function main(argv, deps = {}) {
   try {
     const raw = args.file ? read(args.file) : args.text;
     const result = scanAndScrubPii(raw, {
+      mode: args.mode,
       redactTerms: args.redactTerms,
       allowOrgs: args.allowOrgs,
       allowDomains: args.allowDomains,
