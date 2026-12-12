@@ -10,8 +10,8 @@ import {
   KNOWLEDGE_CATEGORIES,
   listCompanyPrecedents,
   listCompanySources,
-  resolveKnowledgeHub,
 } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../agent/work/company-knowledge-hub.mjs';
 
 export const USAGE = 'Usage: kb-status [--url <https://...>] [--json]';
 

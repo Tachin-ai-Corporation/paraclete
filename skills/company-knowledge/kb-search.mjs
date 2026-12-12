@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
-import { resolveKnowledgeHub, searchCompanyKnowledge } from '../../agent/work/company-knowledge.mjs';
+import { searchCompanyKnowledge } from '../../agent/work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../agent/work/company-knowledge-hub.mjs';
 
 export const USAGE = 'Usage: kb-search <query> [--layer <all|core|pulse>] [--category <category>] [--kind <all|sources|precedents>] [--fresh-only] [--days <n>] [--limit <n>] [--url <https://...>] [--json]';
 

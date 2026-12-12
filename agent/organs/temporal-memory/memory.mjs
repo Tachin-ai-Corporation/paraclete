@@ -19,7 +19,8 @@ import {
 } from './context-maintenance.mjs';
 import { renderResources, resourceKey } from '../../work/resource-ledger.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
-import { renderKnowledgeRecallBlock, resolveKnowledgeHub, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
+import { renderKnowledgeRecallBlock, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
+import { resolveKnowledgeHub } from '../../work/company-knowledge-hub.mjs';
 
 /** The markers around the candidates recall hands the memory organ; its prompt and skill name them. */
 export const PRELOADED_START = '--- PRE-LOADED MEMORY DATA ---';
