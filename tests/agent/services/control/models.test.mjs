@@ -198,7 +198,7 @@ test('setBrainModels probes Vertex AI, saves only brain_models fields, and resta
     const u = String(url);
     if (u.startsWith('http://127.0.0.1:18789')) {
       return fakeGatewayFetch({
-        models: { cortex: 'vertex-google/gemini-4-neon', strong: m.strong, fast: m.fast, fallback: m.fallback },
+        models: { cortex: 'vertex-google/gemini-4-carbon', strong: m.strong, fast: m.fast, fallback: m.fallback },
       }).fetch(url, init);
     }
     probed.push(u);
@@ -206,9 +206,9 @@ test('setBrainModels probes Vertex AI, saves only brain_models fields, and resta
   };
   const result = await setBrainModels({
     models: {
-      cortex: 'vertex-google/gemini-4-neon',
-      claude_fallback: 'vertex-google/gemini-4-neon',
-      utility: 'vertex-google/gemini-4-neon',
+      cortex: 'vertex-google/gemini-4-carbon',
+      claude_fallback: 'vertex-google/gemini-4-carbon',
+      utility: 'vertex-google/gemini-4-carbon',
     },
     actor: 'admin@example.com',
     project: 'your-gcp-project',
@@ -221,11 +221,11 @@ test('setBrainModels probes Vertex AI, saves only brain_models fields, and resta
     nowIso,
   });
   assert.equal(probed.length, 1, 'identical target models across slots are probed once');
-  assert.match(probed[0], /\/models\/gemini-4-neon:generateContent$/);
+  assert.match(probed[0], /\/models\/gemini-4-carbon:generateContent$/);
   assert.deepEqual(result.brain_models, {
-    cortex: 'vertex-google/gemini-4-neon',
-    claude_fallback: 'vertex-google/gemini-4-neon',
-    utility: 'gemini-4-neon',
+    cortex: 'vertex-google/gemini-4-carbon',
+    claude_fallback: 'vertex-google/gemini-4-carbon',
+    utility: 'gemini-4-carbon',
   });
   assert.deepEqual(result.restarted, ['gateway', 'brain']);
   assert.equal(db.get('config/settings').effort, 'high');

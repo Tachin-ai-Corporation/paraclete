@@ -864,8 +864,8 @@ const options = (name) => args.flatMap((arg, i) => (arg === name ? [args[i + 1]]
 /** What Vertex AI answers generateContent with, by the names state.modelAnswers uses. */
 const MODEL_ANSWERS = {
   ok: { candidates: [{ content: { role: 'model', parts: [{ text: 'Ready' }] }, finishReason: 'STOP' }] },
-  quota: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for aiplatform.googleapis.com/generate_content_requests_per_minute_per_project_per_base_model with base model: gemini-4-argon.' } },
-  'not-found': { error: { code: 404, status: 'NOT_FOUND', message: 'Publisher Model `projects/your-gcp-project/locations/global/publishers/google/models/gemini-4-argon` was not found or your project does not have access to it.' } },
+  quota: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for aiplatform.googleapis.com/generate_content_requests_per_minute_per_project_per_base_model with base model: gemini-4-neon.' } },
+  'not-found': { error: { code: 404, status: 'NOT_FOUND', message: 'Publisher Model `projects/your-gcp-project/locations/global/publishers/google/models/gemini-4-neon` was not found or your project does not have access to it.' } },
   disabled: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Vertex AI API has not been used in project 123456789012 before or it is disabled.' } },
 };
 

@@ -1074,7 +1074,7 @@ describe('--preflight: every check reported, nothing changed', { skip: needsBash
     assert.match(run.stdout, /\[1\/1\] check/);
     assert.deepEqual(writes(run.calls), []);
     assert.deepEqual(box.state(), freshProject());
-    assert.match(run.stdout, /Vertex AI is off: step 2 checks gemini-4-argon once it turns it on/);
+    assert.match(run.stdout, /Vertex AI is off: step 2 checks gemini-4-neon once it turns it on/);
     assert.match(run.stdout, /Preflight: nothing found that would stop an install in your-gcp-project\./);
     const events = eventsOf(box);
     assert.deepEqual(events.filter((e) => e.type === 'check').map((e) => [e.id, e.state]),
@@ -1107,12 +1107,12 @@ describe('--preflight: every check reported, nothing changed', { skip: needsBash
     state.modelAnswers = ['not-found'];
     const blocked = await createSandbox(state).run('install.sh', ['--preflight']);
     assert.equal(blocked.status, 1);
-    assert.match(blocked.stdout, /blocker: .*gemini-4-argon/);
+    assert.match(blocked.stdout, /blocker: .*gemini-4-neon/);
     assert.equal(blocked.calls.filter((call) => call.command === 'vertex generateContent').length, 1, "one try, not step 2's retries");
     state.modelAnswers = ['ok'];
     const fine = await createSandbox(state).run('install.sh', ['--preflight']);
     assert.equal(fine.status, 0, fine.stderr);
-    assert.match(fine.stdout, /gemini-4-argon answers in your-gcp-project/);
+    assert.match(fine.stdout, /gemini-4-neon answers in your-gcp-project/);
   });
 
   test('a project that holds paraclete says so; token mode works the same', async () => {

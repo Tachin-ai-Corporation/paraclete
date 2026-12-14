@@ -139,6 +139,7 @@ function newUsage(prior) {
   return {
     prompt: prior?.prompt_tokens || 0,
     completion: prior?.completion_tokens || 0,
+    thoughts: prior?.thoughtsTokenCount || 0,
     cacheRead: prior?.cachedContentTokenCount || 0,
     cacheWrite: prior?.cacheCreationTokenCount || 0,
     lastStepInput: prior?.last_step_input_tokens || 0,
@@ -152,6 +153,7 @@ function addUsage(acc, usage, provider) {
   if (!usage?.reported) return;
   acc.prompt += usage.input;
   acc.completion += usage.output;
+  acc.thoughts += usage.thoughts || 0;
   acc.cacheRead += usage.cacheRead;
   acc.cacheWrite += usage.cacheWrite;
   acc.lastStepInput = usage.input || acc.lastStepInput;
@@ -162,9 +164,10 @@ function finalizeUsage(acc) {
   return {
     prompt_tokens: acc.prompt,
     completion_tokens: acc.completion,
-    total_tokens: acc.prompt + acc.completion,
+    total_tokens: acc.prompt + acc.completion + acc.thoughts,
     promptTokenCount: acc.prompt,
     candidatesTokenCount: acc.completion,
+    thoughtsTokenCount: acc.thoughts,
     cachedContentTokenCount: acc.cacheRead,
     cacheCreationTokenCount: acc.cacheWrite,
     last_step_input_tokens: acc.lastStepInput,
@@ -242,7 +245,7 @@ const TOOL_LOG_START = '\n\n---\n[TOOL EXECUTION LOG]';
  *
  * @param {object}   o
  * @param {object}   o.clients        { google, anthropic } from createModelClients() (or fakes)
- * @param {string}   o.model          e.g. 'vertex-google/gemini-4-argon'
+ * @param {string}   o.model          e.g. 'vertex-google/gemini-4-neon'
  * @param {string[]} [o.systemBlocks] system text, most stable block first
  * @param {Array}    o.messages       the transcript (see the header); ignored when resuming
  * @param {object}   [o.tools]        { name: { name, description, schema, execute } }; omit for none
@@ -250,6 +253,7 @@ const TOOL_LOG_START = '\n\n---\n[TOOL EXECUTION LOG]';
  *                                    system block when the organ has tools
  * @param {object}   [o.limits]       { maxSteps = 12, maxTokens = 8192 }
  * @param {object}   [o.sampling]     { temperature = 0.3, topP = 0.95 }; Claude gets temperature only
+ * @param {string}   [o.thinkingLevel] Vertex AI ThinkingLevel ('LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH') for Gemini 3+
  * @param {boolean}  [o.forceToolCall] Gemini must answer every step with a function call
  * @param {number}   [o.sessionCacheBoundary] frozen session messages before this turn's delta
  * @param {string}   [o.affinityKey]  session-affinity key for Claude calls
@@ -270,6 +274,7 @@ export async function runTurn({
   skillCatalog = '',
   limits = {},
   sampling = {},
+  thinkingLevel,
   forceToolCall = false,
   sessionCacheBoundary = 0,
   affinityKey = '',
@@ -331,7 +336,7 @@ export async function runTurn({
       })
       : createGoogleStepper({
         client, modelId, systemText: sysBlocks.join('\n\n'), tools: toolSet, maxTokens, temperature, topP,
-        forceToolCall, gemini: cfg.gemini, toolImages: cfg.images.geminiPlacement, callWithRetry, signal, logger, now,
+        thinkingLevel, forceToolCall, gemini: cfg.gemini, toolImages: cfg.images.geminiPlacement, callWithRetry, signal, logger, now,
       });
 
     while (step < maxSteps) {

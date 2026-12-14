@@ -254,6 +254,7 @@ export function createGatewayServer({
           temperature: Number.isFinite(temperature) ? temperature : organ.temperature,
           topP: Number.isFinite(topP) ? topP : organ.topP,
         },
+        ...(organ.thinkingLevel ? { thinkingLevel: organ.thinkingLevel } : {}),
         forceToolCall: organ.forceToolCall,
         sessionCacheBoundary,
         affinityKey: `gateway-${organId}-${process.pid}`,
@@ -290,7 +291,7 @@ export function createGatewayServer({
     const durationMs = Math.max(0, now() - turnStart);
     const steps = u.steps ?? 1;
     log('INFO', `#${rid} completed (${result.text.length} chars, in=${u.prompt_tokens ?? '?'} out=${u.completion_tokens ?? '?'} `
-      + `cached=${u.cachedContentTokenCount ?? 0} cache_write=${u.cacheCreationTokenCount ?? 0} steps=${steps} `
+      + `thoughts=${u.thoughtsTokenCount ?? 0} cached=${u.cachedContentTokenCount ?? 0} cache_write=${u.cacheCreationTokenCount ?? 0} steps=${steps} `
       + `provider=${u.provider || '?'}${result.fallbackFrom ? ` fallback_from=${result.fallbackFrom.model}` : ''})`, {
       event: 'organ_turn',
       status: 'ok',

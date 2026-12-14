@@ -147,7 +147,15 @@ describe('readGoogleStep', () => {
     });
     assert.equal(step.text, 'calling');
     assert.deepEqual(step.calls, [{ name: 'lookup', args: { key: 'k' }, googleId: 'call_7', thoughtSignature: 'sig' }]);
-    assert.deepEqual(step.usage, { input: 5, output: 2, cacheRead: 0, cacheWrite: 0, reported: true });
+    assert.deepEqual(step.usage, { input: 5, output: 2, thoughts: 0, cacheRead: 0, cacheWrite: 0, reported: true });
+  });
+
+  it('captures thoughtsTokenCount into usage.thoughts when present', () => {
+    const step = readGoogleStep({
+      candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40, thoughtsTokenCount: 185, cachedContentTokenCount: 50 },
+    });
+    assert.deepEqual(step.usage, { input: 100, output: 40, thoughts: 185, cacheRead: 50, cacheWrite: 0, reported: true });
   });
 
   it('treats a response with no candidate as an empty answer', () => {
@@ -308,5 +316,25 @@ describe('the stepper places tool images where toolImages says', () => {
       assert.equal('parts' in parts[0].functionResponse, false);
       assert.deepEqual(parts[1], { inlineData: { mimeType: 'image/jpeg', data: 'AAAA' } });
     }
+  });
+});
+
+describe('thinkingConfig.thinkingLevel', () => {
+  it('sends thinkingLevel on Gemini 3+ models in call() and synthesize(), and omits it when unset or on legacy 2.x models', async () => {
+    const run = async (modelId, thinkingLevel) => {
+      const client = fakeGoogle([geminiText('a'), geminiText('b')]);
+      const s = createGoogleStepper({
+        client, modelId, systemText: 'sys', maxTokens: 100, temperature: 0.3, topP: 0.9,
+        thinkingLevel, gemini: { explicitCache: false }, callWithRetry: (fn) => fn(), logger: quiet, now: () => 0,
+      });
+      await s.call([{ role: 'user', content: 'q' }], 0);
+      await s.synthesize([{ role: 'user', content: 'q' }]);
+      return client.requests.map((r) => r.config.thinkingConfig);
+    };
+
+    assert.deepEqual(await run('gemini-4-neon', 'medium'), [{ thinkingLevel: 'MEDIUM' }, { thinkingLevel: 'MEDIUM' }]);
+    assert.deepEqual(await run('gemini-3.8-flash', 'HIGH'), [{ thinkingLevel: 'HIGH' }, { thinkingLevel: 'HIGH' }]);
+    assert.deepEqual(await run('gemini-4-neon', undefined), [undefined, undefined]);
+    assert.deepEqual(await run('gemini-2.5-pro', 'HIGH'), [undefined, undefined]);
   });
 });

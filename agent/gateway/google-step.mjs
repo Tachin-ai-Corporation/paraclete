@@ -9,7 +9,7 @@
 //     answers HTTP 400 ("Function call is missing a thought_signature in functionCall parts") when a
 //     later request replays that call without it. A call this model did not make gets the
 //     placeholder Google documents (SKIP_THOUGHT_SIGNATURE);
-//   - call ids: gemini-4-argon returns `functionCall.id` (e.g. 'call_334802'); each functionResponse
+//   - call ids: Gemini 4 models return `functionCall.id` (e.g. 'call_334802'); each functionResponse
 //     goes back with the same id, and the call keeps it in history.
 //
 // A tool result's images (viewImage) go back as inline data, in one of two places, by the
@@ -194,6 +194,7 @@ export function readGoogleStep(response) {
     usage: {
       input: u.promptTokenCount || 0,
       output: u.candidatesTokenCount || 0,
+      thoughts: u.thoughtsTokenCount || 0,
       cacheRead: u.cachedContentTokenCount || 0,
       cacheWrite: 0,
       reported: Boolean(response?.usageMetadata),
@@ -275,6 +276,14 @@ async function geminiCachedContent(ai, { modelId, systemText, googleTools, ttlSe
 }
 
 /**
+ * Gemini 3+ models accept thinkingConfig.thinkingLevel ('LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'); older
+ * models reject it with HTTP 400. Never pass thinkingBudget here: Gemini 4 rejects thinkingBudget.
+ */
+function supportsThinkingLevel(modelId) {
+  return typeof modelId === 'string' && /^gemini-(?:[3-9]|\d{2,})(?:\.|-|$)/i.test(modelId);
+}
+
+/**
  * The Gemini side of one turn: call() runs one step on the transcript, synthesize() runs the single
  * tool-less step a stopped loop gets to answer from what it gathered.
  *
@@ -286,6 +295,7 @@ async function geminiCachedContent(ai, { modelId, systemText, googleTools, ttlSe
  * @param {number}   o.maxTokens
  * @param {number}   o.temperature
  * @param {number}   o.topP
+ * @param {string}   [o.thinkingLevel] Vertex AI ThinkingLevel ('LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH') for Gemini 3+
  * @param {boolean}  [o.forceToolCall] constrain every step to a function call (the verifier)
  * @param {object}   o.gemini         { explicitCache, explicitCacheTtlSeconds }
  * @param {string}   [o.toolImages]   where a tool result's images go: 'function-response' (default) or 'user-part'
@@ -294,13 +304,16 @@ async function geminiCachedContent(ai, { modelId, systemText, googleTools, ttlSe
  * @param {Function} o.now
  */
 export function createGoogleStepper({
-  client, modelId, systemText, tools, maxTokens, temperature, topP, forceToolCall = false,
+  client, modelId, systemText, tools, maxTokens, temperature, topP, thinkingLevel, forceToolCall = false,
   gemini, toolImages, callWithRetry, signal, logger, now,
 }) {
   const googleTools = toGoogleTools(tools);
   // An organ whose every valid answer is a function call (the verifier's report_pass / report_fail)
   // gets mode ANY: it prevents a text-only non-verdict and lowers the malformed-call rate.
   const toolConfig = googleTools && forceToolCall ? { functionCallingConfig: { mode: 'ANY' } } : undefined;
+  const thinkingConfig = typeof thinkingLevel === 'string' && thinkingLevel.trim() && supportsThinkingLevel(modelId)
+    ? { thinkingLevel: thinkingLevel.trim().toUpperCase() }
+    : undefined;
   let cachedContentName = null;
   let cacheResolved = false;
 
@@ -332,6 +345,7 @@ export function createGoogleStepper({
           config: {
             ...(cachedContentName ? { cachedContent: cachedContentName } : inlinePrefix()),
             ...(toolConfig ? { toolConfig } : {}),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             ...(signal ? { abortSignal: signal } : {}),
             temperature,
             maxOutputTokens: maxTokens,
@@ -360,6 +374,7 @@ export function createGoogleStepper({
         contents: toGoogleContents(history, { modelId, toolImages }),
         config: {
           ...(systemText ? { systemInstruction: systemText } : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
           ...(signal ? { abortSignal: signal } : {}),
           temperature,
           maxOutputTokens: maxTokens,

@@ -32,10 +32,10 @@ describe('model resolution', () => {
     assert.deepEqual(Object.keys(ORGANS).sort(), Object.keys(expected).sort());
   });
 
-  it('defaults to gemini-4-argon for the cortex and the strong tier, gemini-3.8-flash for the rest', () => {
+  it('defaults to gemini-4-neon for the cortex and the strong tier, gemini-3.8-flash for the rest', () => {
     assert.deepEqual(DEFAULT_MODELS, {
-      cortex: 'vertex-google/gemini-4-argon',
-      strong: 'vertex-google/gemini-4-argon',
+      cortex: 'vertex-google/gemini-4-neon',
+      strong: 'vertex-google/gemini-4-neon',
       fast: 'vertex-google/gemini-3.8-flash',
       fallback: 'vertex-google/gemini-3.8-flash',
     });
@@ -102,11 +102,17 @@ describe('toolsets and steps', () => {
     assert.equal(createOrganRegistry().get('motor').maxSteps, DEFAULT_MAX_STEPS);
   });
 
-  it('each organ carries its job and sampling', () => {
+  it('each organ carries its job, sampling, and thinkingLevel', () => {
     const motor = organs.get('motor');
     assert.equal(motor.job, 'Executes tasks with tools');
     assert.deepEqual([motor.maxTokens, motor.temperature, motor.topP], [65536, 0.3, 0.9]);
+    assert.equal(motor.thinkingLevel, 'MEDIUM');
     assert.equal(organs.get('cerebellum').maxTokens, 32768, 'room to reason and still return a verdict');
+    assert.equal(organs.get('cerebellum').thinkingLevel, 'MEDIUM');
+    assert.equal(organs.get('cortex').thinkingLevel, 'HIGH');
+    assert.equal(organs.get('prefrontal').thinkingLevel, 'HIGH');
+    assert.equal('thinkingLevel' in organs.get('temporal-memory'), false);
+    assert.equal('thinkingLevel' in organs.get('temporal-research'), false);
   });
 });
 

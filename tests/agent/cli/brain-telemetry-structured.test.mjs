@@ -103,7 +103,7 @@ test('createGatewayServer emits structured organ_turn fields on completed and fa
 
   const [completed, failed] = turnLogs;
   assert.equal(completed.level, 'INFO');
-  assert.match(completed.message, /^#1 completed \(21 chars, in=100 out=10 cached=0 cache_write=0 steps=1 provider=vertex-google\)$/);
+  assert.match(completed.message, /^#1 completed \(21 chars, in=100 out=10 thoughts=0 cached=0 cache_write=0 steps=1 provider=vertex-google\)$/);
   assert.deepEqual(completed.fields, {
     event: 'organ_turn',
     status: 'ok',

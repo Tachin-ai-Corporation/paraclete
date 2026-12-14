@@ -68,16 +68,18 @@ function createUsageMeter(log) {
   return {
     record(missionId, organ, usage, durationMs) {
       if (!missionId || !usage) return;
-      const t = totals.get(missionId) || { calls: 0, input: 0, output: 0, cached: 0, cacheWrites: 0 };
+      const t = totals.get(missionId) || { calls: 0, input: 0, output: 0, thoughts: 0, cached: 0, cacheWrites: 0 };
       const input = usage.promptTokenCount || usage.prompt_tokens || 0;
       const output = usage.candidatesTokenCount || usage.completion_tokens || 0;
+      const thoughts = usage.thoughtsTokenCount || 0;
       t.calls += 1;
       t.input += input;
       t.output += output;
+      t.thoughts += thoughts;
       t.cached += usage.cachedContentTokenCount || 0;
       t.cacheWrites += usage.cacheCreationTokenCount || 0;
       totals.set(missionId, t);
-      log('INFO', `[TELEMETRY] llm_usage mission=${missionId} organ=${organ} input=${input} output=${output} cached=${usage.cachedContentTokenCount || 0} cache_write=${usage.cacheCreationTokenCount || 0} duration=${durationMs || 0}ms`);
+      log('INFO', `[TELEMETRY] llm_usage mission=${missionId} organ=${organ} input=${input} output=${output} cached=${usage.cachedContentTokenCount || 0} cache_write=${usage.cacheCreationTokenCount || 0} duration=${durationMs || 0}ms thoughts=${thoughts}`);
     },
     summary: (missionId) => totals.get(missionId) || null,
     drop: (missionId) => totals.delete(missionId),

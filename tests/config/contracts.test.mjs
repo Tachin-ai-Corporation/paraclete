@@ -21,11 +21,15 @@ test('the shipped contracts are valid and frozen', () => {
   assert.throws(() => { contracts.brain.max_iterations = 1; }, TypeError);
 });
 
-test('Gemini is the default for every organ tier, and Claude only where it is opted into', () => {
-  const { models } = loadContracts().vertex;
-  for (const tier of ['cortex', 'strong', 'fast', 'fallback', 'claude_fallback']) {
-    assert.match(models[tier], /^vertex-google\//, `${tier} defaults to Gemini`);
+test('Gemini 4 Neon is the default for cortex, strong, and claude_fallback with its context window declared', () => {
+  const { models, context_windows: windows } = loadContracts().vertex;
+  for (const tier of ['cortex', 'strong', 'claude_fallback']) {
+    assert.equal(models[tier], 'vertex-google/gemini-4-neon', `${tier} defaults to Gemini 4 Neon`);
   }
+  for (const tier of ['fast', 'fallback']) {
+    assert.equal(models[tier], 'vertex-google/gemini-3.8-flash', `${tier} defaults to Gemini 3.8 Flash`);
+  }
+  assert.ok(windows['gemini-4-neon'] > 0, 'gemini-4-neon has a positive context window');
   assert.match(models.claude, /^vertex-anthropic\//);
 });
 
