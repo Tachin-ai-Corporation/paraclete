@@ -122,8 +122,27 @@ export async function main(argv, deps = {}) {
       });
       if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
       const rows = data.submissions || [];
-      if (rows.length === 0) { stdout.write('No matching Knowledge Desk submissions.\n'); return 0; }
-      stdout.write(`${rows.map((r) => `${r.submissionNumber || r.id} [${r.status}] (${r.kind}/${r.originApp}) ${r.rawPayload?.title || r.sourceMatterRef || ''}`).join('\n')}\n`);
+      const anomalies = Array.isArray(data.ingestionAnomalies) ? data.ingestionAnomalies : [];
+      const lines = [];
+      if (anomalies.length > 0) {
+        lines.push('## Ingestion Anomalies Detected');
+        for (const a of anomalies) {
+          lines.push(`- [${String(a.severity || 'medium').toUpperCase()} ${a.kind}] "${a.title}" (count=${a.count}, suppressed=${a.suppressedCount || 0}${a.driveId ? `, driveId=${a.driveId}` : ''}) origins=[${(a.origins || []).join(', ')}] feeders=[${(a.feeders || []).join(', ')}] — ${a.probableCause}`);
+        }
+        lines.push('');
+      }
+      if (rows.length === 0) {
+        lines.push('No matching Knowledge Desk submissions.');
+      } else {
+        for (const r of rows) {
+          const badges = [];
+          if (Number(r.suppressedRepeatCount) > 0) badges.push(`REPEAT x${Number(r.suppressedRepeatCount) + 1}`);
+          if (r.duplicateOfSubmissionId) badges.push(`DUP of ${r.duplicateOfSubmissionId}`);
+          const badgeStr = badges.length ? ` [${badges.join(' | ')}]` : '';
+          lines.push(`${r.submissionNumber || r.id} [${r.status}] (${r.kind}/${r.originApp})${badgeStr} ${r.rawPayload?.title || r.sourceMatterRef || ''}`);
+        }
+      }
+      stdout.write(`${lines.join('\n')}\n`);
       return 0;
     }
 
