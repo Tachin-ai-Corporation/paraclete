@@ -171,7 +171,12 @@ export async function main(argv, deps = {}) {
       const notesBlock = Array.isArray(src.notes) && src.notes.length
         ? `\n\n## Reviewer Notes (${src.notes.length})\n${src.notes.map((n) => `- [${n.authorName || n.authorEmail || 'reviewer'}]: ${n.text}`).join('\n')}`
         : '';
-      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Layer: ${src.knowledgeLayer || 'core'} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}${webBlock}${gcsBlock}${src.abstract ? `\nAbstract: ${src.abstract}` : ''}${factsBlock}\n\n${(src.chunks || []).map((c) => `## ${c.section}\n${c.text}`).join('\n\n')}${notesBlock}`}\n`);
+      const sectionText = (src.chunks || []).map((c) => {
+        const body = String(c.text || '');
+        if (!c.section || body.trimStart().startsWith('#')) return body;
+        return `## ${c.section}\n${body}`;
+      }).join('\n\n');
+      stdout.write(`${args.json ? JSON.stringify(src, null, 2) : `# ${src.title} [${src.category}]\nID: ${src.id} | Layer: ${src.knowledgeLayer || 'core'} | Drive: ${src.driveId || 'none'} | Stale: ${src.isStale}${webBlock}${gcsBlock}${src.abstract ? `\nAbstract: ${src.abstract}` : ''}${factsBlock}\n\n${sectionText}${notesBlock}`}\n`);
       return 0;
     }
 

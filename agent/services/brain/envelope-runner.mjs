@@ -80,6 +80,30 @@ export function isBackgroundMission(env) {
 }
 
 /**
+ * Returns a deterministic coalescing key for queued automated missions so burst/loop retries for the
+ * same underlying target (Drive ID, canonical submission, or sequence-stripped title) collapse to
+ * the newest mission instead of burning tokens on every queued copy.
+ */
+export function automatedCoalesceKey(env) {
+  const meta = env?.source_meta;
+  if (!meta || meta.automated !== true) return null;
+  if (meta.paused_approval_id || (Array.isArray(env.depends_on) && env.depends_on.length > 0)) return null;
+  const sender = String(meta.sender || 'system').trim().toLowerCase();
+  if (meta.drive_id) return `auto:${sender}:drive:${String(meta.drive_id).trim()}`;
+  if (meta.canonical_submission_id) return `auto:${sender}:sub:${String(meta.canonical_submission_id).trim()}`;
+  const firstLine = String(env.title || env.instruction || '').split('\n')[0] || '';
+  const stripped = firstLine
+    .replace(/^\[[^\]]+\]\s*/g, '')
+    .replace(/\b(?:KB|SIM)-SUB-\d+:\s*/gi, '')
+    .replace(/\s+\(\d+x\)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (stripped.length < 8) return null;
+  return `auto:${sender}:title:${stripped.slice(0, 120)}`;
+}
+
+/**
  * Creates the runner.
  *
  * @param {object} deps
@@ -137,7 +161,43 @@ export function createEnvelopeRunner(deps) {
       (Number(isBackgroundMission(a)) - Number(isBackgroundMission(b)))
       || String(a.created_at || '').localeCompare(String(b.created_at || ''))
     ));
+
+    // Coalesce duplicate queued automated wakeups sharing the same key, keeping only the newest one.
+    const groups = new Map();
     for (const env of waiting) {
+      const key = automatedCoalesceKey(env);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(env);
+    }
+    const coalescedOut = new Set();
+    for (const [key, list] of groups.entries()) {
+      if (list.length < 2) continue;
+      const byNewest = [...list].sort((a, b) => (
+        String(b.created_at || '').localeCompare(String(a.created_at || ''))
+        || String(b.id || '').localeCompare(String(a.id || ''))
+      ));
+      const keeper = byNewest[0];
+      for (const older of byNewest.slice(1)) {
+        try {
+          await store.setStatus(
+            older,
+            'cancelled',
+            `Coalesced older automated duplicate (${key}) into ${keeper.id}`,
+            { actor: 'brain', event: { reason: 'coalesced_duplicate' } },
+          );
+          coalescedOut.add(older.id);
+        } catch (err) {
+          log('WARN', `could not coalesce queued mission ${older.id}: ${err.message}`);
+        }
+      }
+    }
+    if (coalescedOut.size > 0) {
+      log('INFO', `[WORK QUEUE] coalesced ${coalescedOut.size} duplicate queued automated mission(s)`);
+    }
+
+    for (const env of waiting) {
+      if (coalescedOut.has(env.id)) continue;
       if (!projects || await projects.checkDependencies(env)) return env;
     }
     return null;

@@ -243,6 +243,23 @@ test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub an
     out = makeStream();
     assert.equal(await kbPrecedentMain(['list', '--category', 'legal', '--json'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
     assert.equal(JSON.parse(out.text()).precedents[0].id, 'prec_legal_1');
+
+    // kb-sources get does not duplicate markdown headings when chunk text already starts with '#'
+    fakeHubClient.getSource = async (id) => ({
+      source: {
+        id,
+        title: 'Vanta Live Compliance Pulse',
+        category: 'security',
+        kind: 'vanta_pulse',
+        knowledgeLayer: 'pulse',
+        isStale: false,
+        chunks: [{ section: 'Vanta Live Compliance Pulse', text: '# Vanta Live Compliance Pulse\n- Attention Needed: 3' }],
+      },
+    });
+    out = makeStream();
+    assert.equal(await kbSourcesMain(['get', 'src_vanta_pulse'], { runtime, client: fakeHubClient, stdout: out, stderr: err }), 0);
+    assert.doesNotMatch(out.text(), /## Vanta Live Compliance Pulse\n# Vanta Live Compliance Pulse/);
+    assert.match(out.text(), /# Vanta Live Compliance Pulse\n- Attention Needed: 3/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

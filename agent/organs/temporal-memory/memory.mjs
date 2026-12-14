@@ -355,6 +355,11 @@ export function createMemory({
         log('INFO', 'working memory: not recording a memory consolidation in the memory it maintains');
         return;
       }
+      const rawOutput = toStr(envelope.output || envelope.context_summary || '');
+      if (envelope.status === 'cancelled' || /\b(?:already\s+(?:merged|closed|rejected)|coalesced\s+duplicate)\b/i.test(rawOutput)) {
+        log('INFO', `working memory: skipping cancelled or no-op duplicate mission ${envelope.id}`);
+        return;
+      }
       const instruction = toStr(envelope.instruction).replace(/\s+/g, ' ').trim().substring(0, 120);
       const outcome = toStr(envelope.output || envelope.context_summary || '').replace(/\s+/g, ' ').trim().substring(0, 120);
       const day = new Date(clock()).toISOString().substring(0, 10);
