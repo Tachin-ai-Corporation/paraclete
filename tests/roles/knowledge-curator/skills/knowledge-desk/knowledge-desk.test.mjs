@@ -128,4 +128,52 @@ describe('knowledge-desk skill CLIs', () => {
     assert.equal(calls[1][1].topic, 'Weekly Updates');
     assert.equal(calls[2][0], 'collectEngagements');
   });
+
+  test('kb-desk-inbox list highlights generic ingestion anomalies and repeat/duplicate badges', async () => {
+    const io = captureIo();
+    const client = {
+      listSubmissions: async () => ({
+        submissions: [
+          {
+            id: 'sub_canon',
+            submissionNumber: 'KB-SUB-2001',
+            status: 'pending_agent',
+            kind: 'source_doc',
+            originApp: 'drive_watch',
+            suppressedRepeatCount: 3,
+            rawPayload: { title: 'Laptop Inventory' },
+          },
+          {
+            id: 'sub_dup',
+            submissionNumber: 'KB-SUB-2002',
+            status: 'pending_agent',
+            kind: 'source_doc',
+            originApp: 'agent_feeder',
+            duplicateOfSubmissionId: 'sub_canon',
+            rawPayload: { title: 'Laptop Inventory' },
+          },
+        ],
+        ingestionAnomalies: [
+          {
+            kind: 'repeat_loop',
+            severity: 'high',
+            title: 'Laptop Inventory',
+            driveId: 'drv_123',
+            count: 5,
+            suppressedCount: 3,
+            origins: ['drive_watch', 'agent_feeder'],
+            feeders: ['feeder_1'],
+            probableCause: 'Drive watch hash differs from published source summary.',
+          },
+        ],
+      }),
+    };
+
+    assert.equal(await inboxMain(['list'], { ...io, client }), 0);
+    const text = io.getOut();
+    assert.match(text, /## Ingestion Anomalies Detected/);
+    assert.match(text, /HIGH repeat_loop.*Laptop Inventory.*count=5, suppressed=3/);
+    assert.match(text, /KB-SUB-2001 \[pending_agent\].*\[REPEAT x4\]/);
+    assert.match(text, /KB-SUB-2002 \[pending_agent\].*\[DUP of sub_canon\]/);
+  });
 });
