@@ -90,9 +90,9 @@ Response, `200`:
   "id": "chatcmpl-gateway-7",
   "object": "chat.completion",
   "created": 1792252800,
-  "model": "vertex-google/gemini-4-argon",
+  "model": "vertex-google/gemini-4-neon",
   "choices": [{ "index": 0, "message": { "role": "assistant", "content": "…\n\n---\n[TOOL EXECUTION LOG]\n…\n[END TOOL LOG]" }, "finish_reason": "STOP" }],
-  "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "promptTokenCount": 0, "candidatesTokenCount": 0, "cachedContentTokenCount": 0, "cacheCreationTokenCount": 0, "last_step_input_tokens": 0, "steps": 1, "provider": "vertex-google" },
+  "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "promptTokenCount": 0, "candidatesTokenCount": 0, "thoughtsTokenCount": 0, "cachedContentTokenCount": 0, "cacheCreationTokenCount": 0, "last_step_input_tokens": 0, "steps": 1, "provider": "vertex-google" },
   "session": { "id": "m-123", "present": true, "seq": 1 },
   "tool_records": [{ "seq": 0, "tool": "readFile", "args": "…", "result": "…", "chars": 52000 }]
 }

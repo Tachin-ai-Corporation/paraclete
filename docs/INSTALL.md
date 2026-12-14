@@ -15,7 +15,7 @@ the [glossary](GLOSSARY.md) says.
 | Billing turned on for the project | The agent's VM, its models and its storage are billed to the project | Yes, step 1 |
 | Owner rights on the project, for the account you install with | The installer creates service accounts, grants access, and turns on Google APIs | Yes, step 1 |
 | Google accounts in your organization for the people who will use it | They sign in to the dashboard with them | No |
-| Gemini 4 (`gemini-4-argon`) open to the project on Vertex AI | It is the agent's main model | Yes, step 2 |
+| Gemini 4 (`gemini-4-neon`) open to the project on Vertex AI | It is the agent's main model | Yes, step 2 |
 | For a Workspace role only: a Workspace admin, and a Workspace license for the agent's own user | The agent gets its own Google account, which only an admin can create and allow | No: the dashboard walks you through it after the install |
 
 One project holds one paraclete.

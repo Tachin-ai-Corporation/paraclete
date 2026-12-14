@@ -13,8 +13,8 @@ import { OPEN_TOOLSET, CEREBELLUM_TOOLSET, MEMORY_TOOLSET } from './tools.mjs';
 
 /** Models per tier. Defaults; callers pass the contracts values. */
 export const DEFAULT_MODELS = Object.freeze({
-  cortex: 'vertex-google/gemini-4-argon',
-  strong: 'vertex-google/gemini-4-argon',
+  cortex: 'vertex-google/gemini-4-neon',
+  strong: 'vertex-google/gemini-4-neon',
   fast: 'vertex-google/gemini-3.8-flash',
   fallback: 'vertex-google/gemini-3.8-flash',
 });
@@ -27,22 +27,24 @@ const NONE = Object.freeze([]);
 // Sampling per organ. An output ceiling is not a spend: reasoning tokens bill against the same
 // ceiling, so an organ that reasons hard needs room. The verifier at 8192 twice spent the whole
 // allowance thinking and returned no verdict at all, and a healthy mission was blocked as failed.
+// Gemini 4 Neon defaults to HIGH thinking, so motor and cerebellum cap at MEDIUM to keep multi-step
+// tool loops bounded while cortex and prefrontal keep HIGH for planning and routing.
 export const ORGANS = Object.freeze({
   cortex: Object.freeze({
     job: 'Decides the next step of a mission',
-    tier: 'cortex', toolset: NONE, maxTokens: 32768, temperature: 0.4, topP: 0.95,
+    tier: 'cortex', toolset: NONE, maxTokens: 32768, temperature: 0.4, topP: 0.95, thinkingLevel: 'HIGH',
   }),
   prefrontal: Object.freeze({
     job: "Plans a mission's checkpoints",
-    tier: 'strong', toolset: NONE, maxTokens: 32768, temperature: 0.6, topP: 0.95,
+    tier: 'strong', toolset: NONE, maxTokens: 32768, temperature: 0.6, topP: 0.95, thinkingLevel: 'HIGH',
   }),
   motor: Object.freeze({
     job: 'Executes tasks with tools',
-    tier: 'strong', toolset: OPEN_TOOLSET, maxTokens: 65536, temperature: 0.3, topP: 0.9,
+    tier: 'strong', toolset: OPEN_TOOLSET, maxTokens: 65536, temperature: 0.3, topP: 0.9, thinkingLevel: 'MEDIUM',
   }),
   cerebellum: Object.freeze({
     job: 'Verifies each checkpoint against its acceptance criteria and owns the verdict',
-    tier: 'strong', toolset: CEREBELLUM_TOOLSET, forceToolCall: true, maxTokens: 32768, temperature: 0.1, topP: 0.85,
+    tier: 'strong', toolset: CEREBELLUM_TOOLSET, forceToolCall: true, maxTokens: 32768, temperature: 0.1, topP: 0.85, thinkingLevel: 'MEDIUM',
   }),
   // Toolless on the recall path (the brain fetches what it recalls); tooled with the memory toolset
   // only when a request asks it to execute (consolidation). Without that signal it stays toolless.
@@ -133,6 +135,7 @@ export function createOrganRegistry({ models, maxSteps, promptsDir, rolePromptsD
         maxTokens: organ.maxTokens,
         temperature: organ.temperature,
         topP: organ.topP,
+        ...(organ.thinkingLevel ? { thinkingLevel: organ.thinkingLevel } : {}),
       };
     },
   };

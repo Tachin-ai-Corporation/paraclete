@@ -255,23 +255,23 @@ test('vertex_models and set_brain_models query Vertex AI and persist overrides t
     if (u.startsWith('http://127.0.0.1:18789')) {
       return fakeGatewayFetch({
         models: {
-          cortex: 'vertex-google/gemini-4-neon',
-          strong: 'vertex-google/gemini-4-neon',
+          cortex: 'vertex-google/gemini-4-carbon',
+          strong: 'vertex-google/gemini-4-carbon',
           fast: 'vertex-google/gemini-3.8-flash',
           fallback: 'vertex-google/gemini-3.8-flash',
         },
       }).fetch(url, init);
     }
     if (u.includes('/v1beta1/publishers/google/models?')) {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ publisherModels: [{ name: 'publishers/google/models/gemini-4-argon', launchStage: 'GA' }] }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ publisherModels: [{ name: 'publishers/google/models/gemini-4-neon', launchStage: 'GA' }] }) };
     }
-    if (u.includes('/v1beta1/publishers/google/models/gemini-4-neon')) {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ name: 'publishers/google/models/gemini-4-neon', launchStage: 'PREVIEW' }) };
+    if (u.includes('/v1beta1/publishers/google/models/gemini-4-carbon')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ name: 'publishers/google/models/gemini-4-carbon', launchStage: 'PREVIEW' }) };
     }
     if (u.includes('/v1beta1/publishers/anthropic/models?')) {
       return { ok: true, status: 200, text: async () => JSON.stringify({ publisherModels: [] }) };
     }
-    if (u.includes('/models/gemini-4-neon:generateContent')) {
+    if (u.includes('/models/gemini-4-carbon:generateContent')) {
       return { ok: true, status: 200, text: async () => '{"candidates":[{"content":{"parts":[{"text":"ready"}]}}]}' };
     }
     throw new Error(`unexpected url ${u}`);
@@ -280,10 +280,10 @@ test('vertex_models and set_brain_models query Vertex AI and persist overrides t
   const handlers = createHandlers({ runtime, systemd, settings: SETTINGS, now: () => NOW });
   const queue = createCommandQueue({ db, collections: runtime.collections, handlers, verifyCommand: async () => ({}), now: () => NOW });
 
-  db.set('commands/vm1', { type: 'vertex_models', params: { lookup: 'gemini-4-neon' }, status: 'pending', requested_by: 'admin@example.com', created_at: NOW.toISOString() });
+  db.set('commands/vm1', { type: 'vertex_models', params: { lookup: 'gemini-4-carbon' }, status: 'pending', requested_by: 'admin@example.com', created_at: NOW.toISOString() });
   db.set('commands/bm1', {
     type: 'set_brain_models',
-    params: { models: { cortex: 'vertex-google/gemini-4-neon', strong: 'vertex-google/gemini-4-neon', claude_fallback: 'vertex-google/gemini-4-neon' } },
+    params: { models: { cortex: 'vertex-google/gemini-4-carbon', strong: 'vertex-google/gemini-4-carbon', claude_fallback: 'vertex-google/gemini-4-carbon' } },
     status: 'pending',
     requested_by: 'admin@example.com',
     created_at: NOW.toISOString(),
@@ -292,13 +292,13 @@ test('vertex_models and set_brain_models query Vertex AI and persist overrides t
 
   const vm = db.get('commands/vm1');
   assert.equal(vm.status, 'done', vm.error);
-  assert.deepEqual(vm.result.google.map((m) => m.id), ['gemini-4-argon', 'gemini-4-neon']);
+  assert.deepEqual(vm.result.google.map((m) => m.id), ['gemini-4-carbon', 'gemini-4-neon']);
 
   const bm = db.get('commands/bm1');
   assert.equal(bm.status, 'done', bm.error);
   assert.deepEqual(bm.result.brain_models, {
-    cortex: 'vertex-google/gemini-4-neon',
-    strong: 'vertex-google/gemini-4-neon',
-    claude_fallback: 'vertex-google/gemini-4-neon',
+    cortex: 'vertex-google/gemini-4-carbon',
+    strong: 'vertex-google/gemini-4-carbon',
+    claude_fallback: 'vertex-google/gemini-4-carbon',
   });
 });

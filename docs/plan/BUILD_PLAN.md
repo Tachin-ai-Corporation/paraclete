@@ -36,7 +36,7 @@ independent verifier judges every checkpoint, and every outbound message leaves 
 | Drive | Every agent, `generic` included. It acts as its service account by default, and as its own Google account on Workspace roles. |
 | Files | Every agent takes files in from the dashboard, links, Cloud Storage, git and Drive, and returns standard files as dashboard downloads. |
 | Dashboard sign-in | Identity-Aware Proxy (IAP) directly on Cloud Run with Google's managed sign-in. No OAuth client to create. |
-| Models | `gemini-4-argon` for the cortex and the strong tier, `gemini-3.8-flash` everywhere else. Claude is opt-in. |
+| Models | `gemini-4-neon` for the cortex and the strong tier, `gemini-3.8-flash` everywhere else. Claude is opt-in. |
 | Upgrades | The dashboard detects releases of this repo. An admin installs one with a button; by default a scheduled job of the dashboard's installs each new release by itself, the same way (an admin turns that off on the System tab, or `install.sh --no-auto-update`). |
 | Continual improvement | A harness (`dev/harness2/`) proposes changes to prompts, skills, role packages and contracts tunables, and opens them as pull requests. They reach `main` with a version in the title, green CI and a squash merge, and reach instances only in a release. Phase 11. |
 | Runtime | Node 24 on the VM and the dashboard. |
@@ -194,13 +194,13 @@ account belongs to, an admin policy change, or a Workspace role.
 
 | Where | Default | With Claude turned on |
 |---|---|---|
-| Cortex (decides each step) | `gemini-4-argon` | Claude Opus |
-| Strong tier: prefrontal (plans), motor (executes), cerebellum (verifies) | `gemini-4-argon` | Claude Opus |
+| Cortex (decides each step) | `gemini-4-neon` | Claude Opus |
+| Strong tier: prefrontal (plans), motor (executes), cerebellum (verifies) | `gemini-4-neon` | Claude Opus |
 | Temporal organs (memory, research) | `gemini-3.8-flash` | `gemini-3.8-flash` |
 | Service calls (ears, mouth, digests) | `gemini-3.8-flash` | `gemini-3.8-flash` |
-| Fallback | `gemini-3.8-flash` | `gemini-4-argon` |
+| Fallback | `gemini-3.8-flash` | `gemini-4-neon` |
 
-`gemini-4-argon` answers only on Vertex AI's global endpoint. It returns tool calls with thought
+`gemini-4-neon` answers on Vertex AI's global endpoint. It returns tool calls with thought
 signatures and a call `id`; the gateway must send both back.
 
 The strong tier is on for every role. The effort setting stays as the dial.

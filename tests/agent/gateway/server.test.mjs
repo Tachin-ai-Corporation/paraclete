@@ -417,3 +417,41 @@ describe('organFromRoute', () => {
     assert.equal(organFromRoute(undefined), 'cortex');
   });
 });
+
+describe('per-organ thinkingLevel and thoughtsTokenCount usage', () => {
+  it('applies HIGH to cortex/prefrontal, MEDIUM to motor/cerebellum, none to temporal-memory, and returns/logs thoughtsTokenCount', async () => {
+    const google = fakeGoogle([
+      { candidates: [{ content: { parts: [{ text: 'c' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 33 } },
+      geminiText('p'),
+      geminiText('m'),
+      geminiCalls([{ name: 'report_pass', args: { reasoning: 'ok', checks: [] } }]),
+      geminiText('t'),
+    ]);
+    const logs = [];
+    const neonModels = {
+      cortex: 'vertex-google/gemini-4-neon',
+      strong: 'vertex-google/gemini-4-neon',
+      fast: 'vertex-google/gemini-3.8-flash',
+      fallback: 'vertex-google/gemini-3.8-flash',
+    };
+    const p = parts({ google, models: neonModels });
+    p.logger = (lvl, msg) => logs.push([lvl, msg]);
+    await withGateway(p, async (url) => {
+      const cortexRes = await (await chat(url, { model: 'brain/cortex', messages: [{ role: 'user', content: 'c' }] })).json();
+      assert.equal(cortexRes.usage.thoughtsTokenCount, 33);
+      assert.equal(cortexRes.usage.total_tokens, 10 + 5 + 33);
+      await chat(url, { model: 'brain/prefrontal', messages: [{ role: 'user', content: 'p' }] });
+      await chat(url, { model: 'brain/motor', messages: [{ role: 'user', content: 'm' }] });
+      await chat(url, { model: 'brain/cerebellum', messages: [{ role: 'user', content: 'v' }] });
+      await chat(url, { model: 'brain/temporal-memory', messages: [{ role: 'user', content: 't' }] });
+    });
+    assert.deepEqual(google.requests.map((r) => r.config.thinkingConfig), [
+      { thinkingLevel: 'HIGH' },
+      { thinkingLevel: 'HIGH' },
+      { thinkingLevel: 'MEDIUM' },
+      { thinkingLevel: 'MEDIUM' },
+      undefined,
+    ]);
+    assert.ok(logs.some(([, m]) => /thoughts=33/.test(m)), 'gateway completion log records thoughtsTokenCount');
+  });
+});

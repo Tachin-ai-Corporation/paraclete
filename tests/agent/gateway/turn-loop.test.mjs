@@ -735,3 +735,31 @@ describe('turn soft-deadline wind-down', () => {
     assert.match(out.text, /\[TOOL EXECUTION LOG\]/);
   });
 });
+
+describe('thinkingLevel and thoughtsTokenCount accounting', () => {
+  it('forwards thinkingLevel to Gemini calls only (not Claude) and sums thoughtsTokenCount across steps and fallback', async () => {
+    const google = fakeGoogle([
+      {
+        candidates: [{ content: { parts: [{ functionCall: { id: 'c1', name: 'lookup', args: { key: 'a' } }, thoughtSignature: 's1' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 80, cachedContentTokenCount: 40 },
+      },
+      providerError('transient'),
+    ]);
+    const anthropic = fakeAnthropic([claudeText('finished on claude')]);
+    const out = await runTurnWithFallback({
+      ...base,
+      clients: { google, anthropic },
+      model: 'vertex-google/gemini-4-neon',
+      fallbackModel: CLAUDE,
+      thinkingLevel: 'MEDIUM',
+      messages: ask,
+      tools: { lookup: lookupTool() },
+    });
+    assert.deepEqual(google.requests[0].config.thinkingConfig, { thinkingLevel: 'MEDIUM' });
+    assert.equal('thinkingConfig' in anthropic.requests[0], false);
+    assert.equal(out.usage.thoughtsTokenCount, 80);
+    assert.equal(out.usage.promptTokenCount, 200);
+    assert.equal(out.usage.candidatesTokenCount, 32);
+    assert.equal(out.usage.total_tokens, 200 + 32 + 80);
+  });
+});

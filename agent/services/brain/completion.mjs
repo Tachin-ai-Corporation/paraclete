@@ -146,7 +146,7 @@ export function createCompletion({
 
     const total = usage?.summary(envelope.id);
     if (total && total.calls > 0) {
-      log('INFO', `[TELEMETRY] mission_total mission=${envelope.id} calls=${total.calls} input=${total.input} output=${total.output} cached=${total.cached} cache_writes=${total.cacheWrites}`);
+      log('INFO', `[TELEMETRY] mission_total mission=${envelope.id} calls=${total.calls} input=${total.input} output=${total.output} thoughts=${total.thoughts || 0} cached=${total.cached} cache_writes=${total.cacheWrites}`);
     }
 
     if (!skipMemory) await memory.writeMissionLine(envelope);

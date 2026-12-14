@@ -2,7 +2,7 @@
 // names its provider. It only builds clients; turn-loop.mjs runs turns with them. The gateway service
 // builds one set at startup and hands it to createGatewayServer(); tests pass fakes of the same shape.
 //
-// Model strings are '<provider>/<model id>': 'vertex-google/gemini-4-argon' or
+// Model strings are '<provider>/<model id>': 'vertex-google/gemini-4-neon' or
 // 'vertex-anthropic/claude-opus-…'. A bare id is a Gemini model.
 
 import { GoogleGenAI } from '@google/genai';
@@ -22,7 +22,7 @@ const KNOWN_PROVIDERS = new Set(Object.values(PROVIDERS));
  *
  * @param {object}   options
  * @param {string}   options.project              the Google Cloud project
- * @param {string}   [options.googleLocation]     Vertex location for Gemini; gemini-4-argon answers only on 'global'
+ * @param {string}   [options.googleLocation]     Vertex location for Gemini; gemini-4-neon answers on 'global'
  * @param {string}   [options.anthropicLocation]  Vertex region for Claude; omit to leave Claude off
  * @param {string}   [options.accessToken]        a fixed access token instead of application default
  *                                                credentials, for running off the VM (a developer's
@@ -74,7 +74,7 @@ function fixedTokenAuthClient(accessToken) {
 /**
  * Splits a model string into its provider and model id. A bare id is a Gemini model.
  *
- * @param {string} modelString e.g. 'vertex-google/gemini-4-argon'
+ * @param {string} modelString e.g. 'vertex-google/gemini-4-neon'
  * @returns {{provider: string, modelId: string}}
  */
 export function parseModel(modelString) {
