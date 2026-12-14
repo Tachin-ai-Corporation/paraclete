@@ -124,6 +124,8 @@ test('a finished mission leaves one working-memory line and is marked written; a
   const before = readFileSync(wm, 'utf8');
   await memory.writeMissionLine({ id: 'w-2', type: 'M', instruction: 'Consolidate', source_meta: { effect_scope: 'memory' } });
   await memory.writeMissionLine({ id: 'w-3', type: 'M', instruction: 'x', source_meta: { responsibility_id: 'r-memory-consolidation' } });
+  await memory.writeMissionLine({ id: 'w-4', type: 'M', status: 'cancelled', instruction: 'Coalesced copy', source_meta: {} });
+  await memory.writeMissionLine({ id: 'w-5', type: 'M', status: 'complete', instruction: 'Check item', output: 'Submission already merged.', source_meta: {} });
   assert.equal(readFileSync(wm, 'utf8'), before);
 });
 

@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { COLLECTIONS } from '../../../../agent/storage/collections.mjs';
 import { loadContracts } from '../../../../config/contracts.mjs';
-import { resumeContext } from '../../../../agent/services/brain/envelope-runner.mjs';
+import { automatedCoalesceKey, resumeContext } from '../../../../agent/services/brain/envelope-runner.mjs';
 import { approvalResolution } from '../../../../agent/work/approvals.mjs';
 import { firestoreEncode } from '../../../../agent/storage/firestore.mjs';
 import { startBrain, writeIntake, drainRunner, organScript, toolLog, verdict, START } from './harness.mjs';
@@ -427,6 +427,48 @@ test('a memory-scoped mission skips prefrontal analyze and runs consolidation on
     assert.equal(t.gateway.of('prefrontal').length, 0, 'prefrontal analyze skipped for memory-scoped mission');
     assert.equal(t.gateway.of('temporal-memory').length, 1);
     assert.equal(t.gateway.of('temporal-memory')[0].body.tier, 'strong');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('queued duplicate automated wakeups coalesce to the newest mission, cancelling older copies before execution', async () => {
+  assert.equal(automatedCoalesceKey({ source_meta: { automated: false }, instruction: 'Run X' }), null);
+  assert.equal(
+    automatedCoalesceKey({ source_meta: { automated: true, sender: 'kb-system', drive_id: 'drv_1' }, instruction: 'Check' }),
+    'auto:kb-system:drive:drv_1',
+  );
+
+  const t = await startBrain();
+  try {
+    await t.brain.init();
+    await t.db.write(`${COLLECTIONS.work}/w-dup-1`, missionDoc('w-dup-1', 'queued', {
+      title: 'KB-SUB-101: Laptop Inventory',
+      instruction: 'KB-SUB-101: Laptop Inventory\nInspect drive',
+      created_at: '2026-10-17T10:00:00.000Z',
+      source_channel: 'dashboard',
+      source_meta: { automated: true, sender: 'knowledge-desk-system', address: { channel: 'dashboard', thread: 'th-dup' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-dup-2`, missionDoc('w-dup-2', 'queued', {
+      title: 'KB-SUB-102: Laptop Inventory',
+      instruction: 'KB-SUB-102: Laptop Inventory\nInspect drive',
+      created_at: '2026-10-17T10:15:00.000Z',
+      source_channel: 'dashboard',
+      source_meta: { automated: true, sender: 'knowledge-desk-system', address: { channel: 'dashboard', thread: 'th-dup' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-dup-3`, missionDoc('w-dup-3', 'queued', {
+      title: 'KB-SUB-103: Laptop Inventory',
+      instruction: 'KB-SUB-103: Laptop Inventory\nInspect drive',
+      created_at: '2026-10-17T10:30:00.000Z',
+      source_channel: 'dashboard',
+      source_meta: { automated: true, sender: 'knowledge-desk-system', address: { channel: 'dashboard', thread: 'th-dup' } },
+    }));
+
+    const ran = await drainRunner(t.brain, 5);
+    assert.deepEqual(ran, ['w-dup-3']);
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-1`)).status, 'cancelled');
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-2`)).status, 'cancelled');
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-3`)).status, 'complete');
   } finally {
     await t.stop();
   }
