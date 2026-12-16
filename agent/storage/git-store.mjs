@@ -33,6 +33,8 @@ const GCS_METADATA_TIMEOUT_MS = 10_000;
 const FIRESTORE_TIMEOUT_MS = 10_000;
 const FIRESTORE_LIST_PAGE_SIZE = 300;
 const GIT_TIMEOUT_MS = 60_000;
+const GIT_BUNDLE_TIMEOUT_MS = 120_000;
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 const REPO_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The first character is alphanumeric so a branch can never be read as a git option.
@@ -73,6 +75,7 @@ function git(args, opts = {}) {
   return execFileSync('git', args, {
     cwd: opts.cwd || process.cwd(),
     timeout: opts.timeout || GIT_TIMEOUT_MS,
+    maxBuffer: opts.maxBuffer || GIT_MAX_BUFFER,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   }).trim();
@@ -495,7 +498,10 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     try {
       const bundlePath = join(tmpDir, 'push.bundle');
       try {
-        git(['bundle', 'create', bundlePath, remoteSha ? `${remoteSha}..HEAD` : 'HEAD'], { cwd: gitDir });
+        git(['bundle', 'create', '--quiet', bundlePath, remoteSha ? `${remoteSha}..HEAD` : 'HEAD'], {
+          cwd: gitDir,
+          timeout: GIT_BUNDLE_TIMEOUT_MS,
+        });
       } catch (e) {
         throw new Error(`Bundle creation failed: ${e.message}`);
       }
