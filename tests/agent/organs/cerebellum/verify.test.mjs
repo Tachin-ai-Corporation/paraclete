@@ -4,7 +4,9 @@
 // for evidence failed finished work, and a verifier that "could not see" the work condemned it.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyMilestone, readVerdict, CAVEATS, VERIFY_DEFAULTS } from '../../../../agent/organs/cerebellum/verify.mjs';
+import {
+  verifyMilestone, readVerdict, splitAcceptanceCriteria, evaluateDecision2Gate, CAVEATS, VERIFY_DEFAULTS,
+} from '../../../../agent/organs/cerebellum/verify.mjs';
 import { smartTruncate } from '../../../../agent/providers/vertex-text.mjs';
 import { COLLECTIONS } from '../../../../agent/storage/collections.mjs';
 
@@ -391,5 +393,111 @@ describe('the adversarial pass', () => {
       ...highStakes, isFinalCheckpoint: false, readOnlyCheckpoint: false,
     }));
     assert.deepEqual(r3.trail, ['first:PASS', 'attack:PASS'], 'mutating intermediate checkpoint always gets adversarial attack');
+  });
+});
+
+describe('Decision2 verification cascade', () => {
+  const confidentAnswers = (overrides = {}) => ({
+    overall_milestone_met: { type: 'noul', noul: 0.97, confidence: 0.97 },
+    evidence_grounded: { type: 'noul', noul: 0.96, confidence: 0.96 },
+    criterion_1: { type: 'noul', noul: 0.98, confidence: 0.98 },
+    redflag_unhandled_error: { type: 'noul', noul: 0.02, confidence: 0.98 },
+    redflag_missing_evidence: { type: 'noul', noul: 0.03, confidence: 0.97 },
+    redflag_adversarial_risk: { type: 'noul', noul: 0.04, confidence: 0.96 },
+    ...overrides,
+  });
+
+  it('splitAcceptanceCriteria splits bullets/semicolons cleanly and caps at maxItems', () => {
+    assert.deepEqual(
+      splitAcceptanceCriteria('1. File exists; 2. Tests pass\n- Checksum verified'),
+      ['File exists', 'Tests pass', 'Checksum verified'],
+    );
+    assert.deepEqual(splitAcceptanceCriteria('Single deliverable works'), ['Single deliverable works']);
+  });
+
+  it('fast-passes a complete routine checkpoint without calling cerebellum', async () => {
+    const v = verifier([pass()]);
+    const decisions = {
+      decide: async ({ input, questions }) => {
+        assert.match(input, /Wrote report\.md/);
+        assert.ok(questions.criterion_1);
+        return { ok: true, answers: confidentAnswers(), usage: { total_input_tokens: 250, total_output_tokens: 0 }, durationMs: 140, model: 'gemini-decision-2' };
+      },
+    };
+    const r = await verifyMilestone(base(v.callAgent, { decisions }));
+    assert.equal(r.verdict, 'met');
+    assert.equal(r.passed, true);
+    assert.equal(r.row, null);
+    assert.deepEqual(r.trail, ['decision2:FAST_PASS']);
+    assert.equal(v.prompts.length, 0, 'cerebellum should not be called on confident Decision2 fast pass');
+  });
+
+  it('refuses to fast-pass when view is partial, loadBearing is true, or stakes are irreversible', async () => {
+    const d = { ok: true, answers: confidentAnswers(), usage: { total_input_tokens: 200 }, durationMs: 120, model: 'gemini-decision-2' };
+    const gatePartial = evaluateDecision2Gate({ answers: d.answers, stakes: 'routine', loadBearing: false, viewComplete: false });
+    assert.equal(gatePartial.action, 'escalate');
+    assert.equal(gatePartial.reason, 'partial-view');
+
+    const vBear = verifier([pass(), pass()]);
+    const rBear = await verifyMilestone(base(vBear.callAgent, {
+      loadBearing: true,
+      decisions: { decide: async () => d },
+    }));
+    assert.deepEqual(rBear.trail, ['decision2:escalate', 'first:PASS', 'attack:PASS']);
+    assert.equal(vBear.prompts.length, 2);
+
+    const digestedOut = `Read.${toolLog(`[TOOL] runCommand({"command":"cat out"}) → [digest of 5000 chars — full result: ${REF}]\na short digest`)}`;
+    const vPartial = verifier([pass(), pass()]);
+    const rPartial = await verifyMilestone(base(vPartial.callAgent, {
+      rows: [{ step: '1.1', agent: 'motor', result: digestedOut, success: true }],
+      fullOutputs: [{ step: '1.1', agent: 'motor', output: digestedOut }],
+      decisions: { decide: async () => d },
+    }));
+    assert.deepEqual(rPartial.trail, ['decision2:escalate', 'first:PASS', 'full:PASS']);
+  });
+
+  it('enforces stricter consequential thresholds and escalates red flags with pre-screen hints', async () => {
+    // 0.92 passes routine (0.90) but escalates consequential (0.94).
+    const borderline = confidentAnswers({ criterion_1: { type: 'noul', noul: 0.92 } });
+    assert.equal(evaluateDecision2Gate({ answers: borderline, stakes: 'routine', viewComplete: true }).action, 'fast_pass');
+    assert.equal(evaluateDecision2Gate({ answers: borderline, stakes: 'consequential', viewComplete: true }).action, 'escalate');
+
+    const vFail = verifier([fail('prose claim lacks tool output')]);
+    const rFail = await verifyMilestone(base(vFail.callAgent, {
+      decisions: {
+        decide: async () => ({
+          ok: true,
+          answers: confidentAnswers({
+            evidence_grounded: { type: 'noul', noul: 0.08 },
+            redflag_missing_evidence: { type: 'noul', noul: 0.88 },
+          }),
+          usage: { total_input_tokens: 300 },
+          durationMs: 150,
+          model: 'gemini-decision-2',
+        }),
+      },
+    }));
+    assert.equal(rFail.verdict, 'not_met');
+    assert.deepEqual(rFail.trail, ['decision2:escalate-fail', 'first:FAIL']);
+    assert.equal(rFail.decision2.redFlags[0].key, 'redflag_missing_evidence');
+    assert.doesNotMatch(vFail.prompts[0].instruction, /\[PRE-SCREEN SIGNALS\]/);
+  });
+
+  it('fails open when decisions returns an error, and respects verifyDecisionsEnabled=false', async () => {
+    const vErr = verifier([pass()]);
+    const rErr = await verifyMilestone(base(vErr.callAgent, {
+      decisions: { decide: async () => ({ ok: false, error: 'timeout', durationMs: 1000 }) },
+    }));
+    assert.equal(rErr.verdict, 'met');
+    assert.deepEqual(rErr.trail, ['decision2:error', 'first:PASS']);
+
+    let called = false;
+    const vOff = verifier([pass()]);
+    const rOff = await verifyMilestone(base(vOff.callAgent, {
+      settings: { verifyDecisionsEnabled: false },
+      decisions: { decide: async () => { called = true; return { ok: true, answers: confidentAnswers() }; } },
+    }));
+    assert.equal(called, false);
+    assert.deepEqual(rOff.trail, ['first:PASS']);
   });
 });

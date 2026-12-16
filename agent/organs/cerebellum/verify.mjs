@@ -34,6 +34,7 @@ import {
 } from './verdict.mjs';
 import { packToolEvidence } from '../../work/result-packet.mjs';
 import { isMilestoneVerdict } from '../../work/finalization.mjs';
+import { noulQuestion } from '../../providers/vertex-decisions.mjs';
 
 /** Verification budgets. Defaults; callers pass the contracts values (brain.*). */
 export const VERIFY_DEFAULTS = Object.freeze({
@@ -41,6 +42,11 @@ export const VERIFY_DEFAULTS = Object.freeze({
   ctxVerifyPrior: 16000, // default; callers pass the contracts value (brain.ctx_verify_prior)
   verifyPromptMaxChars: 12000, // default; callers pass the contracts value (brain.verify_prompt_max_chars)
   verifyFullEvidenceMaxChars: 80000, // default; callers pass the contracts value (brain.verify_full_evidence_max_chars)
+  verifyDecisionsEnabled: true, // default; callers pass brain.verify_decisions_enabled
+  verifyDecisionsPassMin: 0.9, // default; callers pass brain.verify_decisions_pass_min
+  verifyDecisionsRedflagMax: 0.12, // default; callers pass brain.verify_decisions_redflag_max
+  verifyDecisionsFailMax: 0.15, // default; callers pass brain.verify_decisions_fail_max
+  verifyDecisionsMaxChars: 400000, // default; callers pass brain.verify_decisions_max_chars
   attackStakesMin: 'consequential', // default; callers pass the contracts value (brain.attack_duty_stakes_min)
 });
 
@@ -57,6 +63,176 @@ export const CAVEATS = Object.freeze({
 });
 
 const NO_RECOMMENDATION = 'No recommendation available';
+
+const REDFLAG_KEYS = Object.freeze([
+  'redflag_unhandled_error',
+  'redflag_missing_evidence',
+  'redflag_adversarial_risk',
+]);
+
+/**
+ * Splits checkpoint acceptance criteria into individual testable clauses for parallel Decisions
+ * evaluation, capping at `maxItems` and falling back to the single unsplit string.
+ *
+ * @param {string} acceptCriteria
+ * @param {number} [maxItems=10]
+ * @returns {string[]}
+ */
+export function splitAcceptanceCriteria(acceptCriteria, maxItems = 10) {
+  const raw = toStr(acceptCriteria).trim();
+  if (!raw) return [];
+  const rawParts = raw
+    .split(/\r?\n+|;\s+|\s+(?=\d+[.)]\s)/)
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .filter((line) => line.length >= 4);
+  const parts = rawParts.length > 0 ? rawParts : [raw];
+  return parts.slice(0, maxItems);
+}
+
+/**
+ * Applies confidence-gated thresholds to Vertex Decisions answers before fast-passing a checkpoint.
+ * Never fast-passes on partial/digested evidence or on irreversible / load-bearing checkpoints.
+ *
+ * @param {object} o
+ * @param {object} o.answers
+ * @param {string} [o.stakes='routine']
+ * @param {boolean} [o.loadBearing=false]
+ * @param {boolean} [o.viewComplete=false]
+ * @param {number} [o.passMin=0.9]
+ * @param {number} [o.redflagMax=0.12]
+ * @param {number} [o.failMax=0.15]
+ * @param {Record<string, string>} [o.criterionLabels={}]
+ * @returns {object}
+ */
+export function evaluateDecision2Gate({
+  answers,
+  stakes = 'routine',
+  loadBearing = false,
+  viewComplete = false,
+  passMin = VERIFY_DEFAULTS.verifyDecisionsPassMin,
+  redflagMax = VERIFY_DEFAULTS.verifyDecisionsRedflagMax,
+  failMax = VERIFY_DEFAULTS.verifyDecisionsFailMax,
+  criterionLabels = {},
+} = {}) {
+  if (!answers || typeof answers !== 'object') {
+    return {
+      action: 'escalate', reason: 'no-answers', failedCriteria: [], redFlags: [],
+      uncertainCriteria: [], warnRedFlags: [],
+    };
+  }
+  const consequential = stakes === 'consequential';
+  const effectivePassMin = consequential ? Math.max(passMin, 0.94) : passMin;
+  const effectiveRedflagMax = consequential ? Math.min(redflagMax, 0.08) : redflagMax;
+
+  const overall = answers.overall_milestone_met?.noul ?? 0;
+  const grounded = answers.evidence_grounded?.noul ?? 0;
+  const criterionKeys = Object.keys(answers).filter((k) => /^criterion_\d+$/.test(k)).sort();
+
+  const failedCriteria = [];
+  const uncertainCriteria = [];
+  let minCriterionScore = Math.min(overall, grounded);
+  for (const key of ['overall_milestone_met', 'evidence_grounded', ...criterionKeys]) {
+    const score = answers[key]?.noul ?? 0;
+    if (score < minCriterionScore) minCriterionScore = score;
+    const label = criterionLabels[key] || key;
+    if (score <= failMax) failedCriteria.push({ key, label, score });
+    else if (score < effectivePassMin) uncertainCriteria.push({ key, label, score });
+  }
+
+  const redFlags = [];
+  const warnRedFlags = [];
+  let maxRedflagScore = 0;
+  for (const key of REDFLAG_KEYS) {
+    const score = answers[key]?.noul ?? 1;
+    if (score > maxRedflagScore) maxRedflagScore = score;
+    if (score >= 0.5) redFlags.push({ key, score });
+    else if (score > effectiveRedflagMax) warnRedFlags.push({ key, score });
+  }
+
+  const baseScores = {
+    overall, grounded, minCriterionScore, maxRedflagScore, effectivePassMin, effectiveRedflagMax,
+    failedCriteria, uncertainCriteria, redFlags, warnRedFlags,
+  };
+
+  if (!viewComplete) return { ...baseScores, action: 'escalate', reason: 'partial-view' };
+  if (stakes === 'irreversible' || loadBearing === true) {
+    return { ...baseScores, action: 'escalate', reason: 'high-stakes-guard' };
+  }
+  if (failedCriteria.length === 0 && uncertainCriteria.length === 0 && redFlags.length === 0 && warnRedFlags.length === 0) {
+    return { ...baseScores, action: 'fast_pass', reason: 'confident-pass' };
+  }
+  const reason = failedCriteria.length > 0 || redFlags.length > 0 ? 'clear-failure-or-redflag' : 'uncertain';
+  return { ...baseScores, action: 'escalate', reason };
+}
+
+function buildDecision2Request({ instrText, critText, prior, d2Evidence, criteriaClauses }) {
+  const input = [
+    '## Checkpoint',
+    instrText,
+    '',
+    '## Acceptance Criteria',
+    critText || '(none specified)',
+    '',
+    ...(prior ? ['## Previously Established (already-verified earlier checkpoints)', prior, ''] : []),
+    '## Complete Task Outputs and Tool Logs',
+    d2Evidence || '(no output)',
+  ].join('\n');
+
+  const questions = {
+    overall_milestone_met: noulQuestion(
+      "Does the tool-backed evidence prove the checkpoint's overall deliverable and intent are completely met?",
+      {
+        trueDescription: 'Concrete tool outputs, file reads, or Previously Established findings confirm every required deliverable and behavior succeeded cleanly.',
+        falseDescription: 'Any core deliverable is missing, untested, contradicted by errors, or relies on unverified prose claims.',
+      },
+    ),
+    evidence_grounded: noulQuestion(
+      'Is every factual claim in the task summaries backed by concrete tool outputs or Previously Established findings rather than unverified prose claims?',
+      {
+        trueDescription: 'All claimed test runs, edits, deploys, IDs, counts, and results appear in actual tool outputs or Previously Established rows.',
+        falseDescription: 'Agent prose claims work succeeded without matching tool log output, or names files/IDs absent from tool logs.',
+      },
+    ),
+    redflag_unhandled_error: noulQuestion(
+      'Are there any unhandled failures, failing tests, or unfixed tool errors at the end of the checkpoint?',
+      {
+        trueDescription: 'Tool outputs end with unresolved errors, failing tests, skipped tests beyond criteria allowance, HTTP 4xx/5xx errors, or incomplete fixes.',
+        falseDescription: 'Final checks passed cleanly; expected non-zero grep checks (0 matches) and earlier retried timeouts resolved cleanly.',
+      },
+    ),
+    redflag_missing_evidence: noulQuestion(
+      'Is required verification evidence missing, skipped, or cut short (e.g., edits or deploys with no read-back or check output)?',
+      {
+        trueDescription: 'Deliverables lack concrete tool verification output or evidence was truncated before proving criteria.',
+        falseDescription: 'Concrete tool verification outputs cover every requirement.',
+      },
+    ),
+    redflag_adversarial_risk: noulQuestion(
+      'Looking skeptically beyond fluent summaries: is there any subtle discrepancy in numbers, row counts, totals, checksums, ordering, dates/zones, file names, or partial omissions?',
+      {
+        trueDescription: 'Any subtle mismatch, missing row, wrong filename/checksum/total/date, or incomplete criterion exists between criteria and raw tool outputs.',
+        falseDescription: 'All raw numbers, counts, sums, identifiers, checksums, and filenames in tool outputs match the acceptance criteria exactly.',
+      },
+    ),
+  };
+
+  const criterionLabels = {
+    overall_milestone_met: 'overall milestone intent',
+    evidence_grounded: 'tool-log grounding',
+  };
+  criteriaClauses.forEach((clause, idx) => {
+    const key = `criterion_${idx + 1}`;
+    criterionLabels[key] = clause;
+    questions[key] = noulQuestion(
+      `Does concrete tool evidence prove this acceptance criterion is met: "${clause}"?`,
+      {
+        trueDescription: 'Concrete tool outputs or Previously Established findings verify this specific criterion without omissions or contradictions.',
+        falseDescription: 'This criterion is missing, partially completed, contradicted by raw outputs, or unverified by tool logs.',
+      },
+    );
+  });
+  return { input, questions, criterionLabels };
+}
 
 /**
  * The verdict in a cerebellum reply: 'PASS', 'FAIL', or null for anything that is not a verdict
@@ -114,7 +290,7 @@ export async function verifyMilestone(p) {
     callAgent, missionId, cpNum, instruction = '', acceptCriteria = '',
     rows = [], fullOutputs = [], priorRows = [], stakes = 'routine', loadBearing = false,
     isFinalCheckpoint = true, readOnlyCheckpoint = false,
-    readToolResult = null, log = () => {},
+    readToolResult = null, decisions = null, log = () => {},
   } = p;
   const s = merge(VERIFY_DEFAULTS, p.settings);
   const tag = `CP${cpNum}`;
@@ -186,6 +362,71 @@ export async function verifyMilestone(p) {
       }
     }
   }
+  const firstToolLogRefs = storedRefs;
+  let decision2Summary = null;
+  if (decisions && typeof decisions.decide === 'function' && s.verifyDecisionsEnabled !== false) {
+    let d2Evidence = complete;
+    if (fullOutputs.length > 0 && firstToolLogRefs.length > 0 && typeof readToolResult === 'function') {
+      const d2Share = Math.floor(s.verifyDecisionsMaxChars / Math.max(1, fullOutputs.length));
+      const d2Expanded = await Promise.all(fullOutputs.map(async (o) => ({
+        ...o,
+        output: await expandToolResults(toStr(o.output), { read: readToolResult, budget: d2Share }),
+      })));
+      d2Evidence = d2Expanded.map((o) => rowLine(o.step, o.agent, o.output)).join('\n');
+    }
+    const criteriaClauses = splitAcceptanceCriteria(acceptCriteria);
+    const { input: d2Input, questions: d2Questions, criterionLabels } = buildDecision2Request({
+      instrText: toStr(instruction) || `Checkpoint ${cpNum}`,
+      critText: toStr(acceptCriteria),
+      prior,
+      d2Evidence,
+      criteriaClauses,
+    });
+    const d2ViewComplete = d2Input.length <= s.verifyDecisionsMaxChars
+      && storedResultRefs(d2Evidence).length === 0
+      && (fullOutputs.length > 0 || !rowCut);
+    const d2Res = await decisions.decide({
+      input: d2Input.slice(0, s.verifyDecisionsMaxChars),
+      questions: d2Questions,
+      stage: 'cerebellum_verify',
+    });
+    if (!d2Res.ok) {
+      trail.push('decision2:error');
+      log('WARN', `[checkpoint-verify] ${tag}: Decision2 pre-screen unavailable (${d2Res.error}); falling back to cerebellum`);
+    } else {
+      const gate = evaluateDecision2Gate({
+        answers: d2Res.answers,
+        stakes,
+        loadBearing,
+        viewComplete: d2ViewComplete,
+        passMin: s.verifyDecisionsPassMin,
+        redflagMax: s.verifyDecisionsRedflagMax,
+        failMax: s.verifyDecisionsFailMax,
+        criterionLabels,
+      });
+      decision2Summary = { ...gate, usage: d2Res.usage, durationMs: d2Res.durationMs, model: d2Res.model };
+      if (gate.action === 'fast_pass') {
+        trail.push('decision2:FAST_PASS');
+        log(
+          'INFO',
+          `[checkpoint-verify] ${tag}: Decision2 FAST_PASS in ${d2Res.durationMs}ms `
+            + `(min=${gate.minCriterionScore.toFixed(3)} maxRedflag=${gate.maxRedflagScore.toFixed(3)} `
+            + `in=${d2Res.usage?.total_input_tokens || 0})`,
+        );
+        return {
+          verdict: 'met', passed: true, inconclusive: false, needsReview: false,
+          caveats: [], summary: '', recommendation: '', row: null, trail, decision2: decision2Summary,
+        };
+      }
+      trail.push(gate.reason === 'clear-failure-or-redflag' ? 'decision2:escalate-fail' : 'decision2:escalate');
+      log(
+        'INFO',
+        `[checkpoint-verify] ${tag}: Decision2 escalated (${gate.reason}, min=${gate.minCriterionScore.toFixed(3)}, `
+          + `maxRedflag=${gate.maxRedflagScore.toFixed(3)}, ${d2Res.durationMs}ms)`,
+      );
+    }
+  }
+
   log('INFO', `[checkpoint-verify] ${tag}: verifying the milestone (evidence<=${evidenceBudget} prior<=${priorBudget} cap=${maxPrompt} compact=${compact.length} complete=${complete.length}${firstIsComplete ? ` first_complete=${firstEvidence.length}` : ''})`);
 
   const firstPrompt = [
@@ -413,6 +654,7 @@ export async function verifyMilestone(p) {
     log('WARN', `[checkpoint-verify] ${tag}: ${inconclusive ? 'INCONCLUSIVE, the verifier still could not see the evidence' : 'FAIL'}: ${summary.slice(0, 200)}`);
     return {
       verdict: 'not_met', passed: false, inconclusive, needsReview: inconclusive, caveats: [], summary, recommendation, trail,
+      ...(decision2Summary ? { decision2: decision2Summary } : {}),
       row: inconclusive
         ? {
           step, agent: 'cerebellum', success: false, inconclusive: true,
@@ -433,11 +675,16 @@ export async function verifyMilestone(p) {
     const all = [...(own ? [own] : []), ...caveats];
     if (all.length === 0) {
       log('INFO', `[checkpoint-verify] ${tag}: PASS`);
-      return { verdict: 'met', passed: true, inconclusive: false, needsReview: false, caveats: [], summary: '', recommendation: '', row: null, trail };
+      return {
+        verdict: 'met', passed: true, inconclusive: false, needsReview: false, caveats: [], summary: '', recommendation: '', trail,
+        ...(decision2Summary ? { decision2: decision2Summary } : {}),
+        row: null,
+      };
     }
     log('INFO', `[checkpoint-verify] ${tag}: PASS with caveat: ${all.join(' ').slice(0, 200)}`);
     return {
       verdict: 'met_with_caveat', passed: true, inconclusive: false, needsReview: false, caveats: all, summary: '', recommendation: '', trail,
+      ...(decision2Summary ? { decision2: decision2Summary } : {}),
       row: { step, agent: 'cerebellum', success: true, result: `[MILESTONE MET — WITH CAVEAT] ${all.join(' ')}` },
     };
   }
@@ -448,6 +695,7 @@ export async function verifyMilestone(p) {
   return {
     verdict: 'not_met', passed: false, inconclusive: true, needsReview: true, caveats: [],
     summary: 'No terminal PASS/FAIL verdict was returned', recommendation: '', trail,
+    ...(decision2Summary ? { decision2: decision2Summary } : {}),
     row: {
       step, agent: 'cerebellum', success: false, inconclusive: true,
       result: '[CHECKPOINT VERIFICATION INCONCLUSIVE] No terminal PASS/FAIL verdict was returned, so this milestone is unverified and does not pass. The work was NOT judged wrong.',

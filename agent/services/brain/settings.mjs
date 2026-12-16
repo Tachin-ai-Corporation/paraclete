@@ -62,6 +62,11 @@ export function verifySettings(c) {
     ctxVerifyPrior: c.brain.ctx_verify_prior,
     verifyPromptMaxChars: c.brain.verify_prompt_max_chars,
     verifyFullEvidenceMaxChars: c.brain.verify_full_evidence_max_chars,
+    verifyDecisionsEnabled: c.brain.verify_decisions_enabled,
+    verifyDecisionsPassMin: c.brain.verify_decisions_pass_min,
+    verifyDecisionsRedflagMax: c.brain.verify_decisions_redflag_max,
+    verifyDecisionsFailMax: c.brain.verify_decisions_fail_max,
+    verifyDecisionsMaxChars: c.brain.verify_decisions_max_chars,
     attackStakesMin: c.brain.attack_duty_stakes_min,
   };
 }

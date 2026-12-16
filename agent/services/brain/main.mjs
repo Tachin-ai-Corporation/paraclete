@@ -21,6 +21,7 @@ import { pathToFileURL } from 'node:url';
 import { agentIdentity } from '../../../config/instance.mjs';
 import { createServiceRuntime, effectiveServiceModels, readAdminSettings, skillDirectories } from '../service-runtime.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
+import { createVertexDecisions } from '../../providers/vertex-decisions.mjs';
 import { createNotifier } from '../../providers/notifications.mjs';
 import { createGitStore, createRemoteStore } from '../../storage/git-store.mjs';
 import { createFileStore } from '../../storage/file-store.mjs';
@@ -128,6 +129,15 @@ export function buildBrain(runtime, deps = {}) {
     enforceSchemaTimeoutMs: contracts.utility.enforce_schema_timeout_ms,
     enforceSchemaMaxTokens: contracts.utility.max_tokens.schema,
     enforceSchemaMaxAttempts: contracts.utility.enforce_schema_max_attempts,
+    logger: (level, message) => log(level, message),
+    getAccessToken: runtime.getAccessToken,
+    fetch: runtime.fetch,
+  });
+  const vertexDecisions = deps.vertexDecisions !== undefined ? deps.vertexDecisions : createVertexDecisions({
+    projectId: instance.project,
+    location: contracts.vertex.location,
+    model: contracts.vertex.decisions_model,
+    timeoutMs: contracts.vertex.decisions_timeout_ms,
     logger: (level, message) => log(level, message),
     getAccessToken: runtime.getAccessToken,
     fetch: runtime.fetch,
@@ -255,7 +265,7 @@ export function buildBrain(runtime, deps = {}) {
   const executor = createCheckpointExecutor({
     db,
     callAgent,
-    verifyMilestone: (p) => verifyMilestone({ ...p, settings: settings.verify }),
+    verifyMilestone: (p) => verifyMilestone({ ...p, settings: settings.verify, decisions: vertexDecisions }),
     writeHistory: store.writeHistory,
     approvals,
     generateId: store.newId,
