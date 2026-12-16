@@ -157,8 +157,16 @@ export async function sweepMotorWorkspace(workspaceDir, log = () => {}) {
   }
 }
 
-function git(args, cwd, timeout = 10_000) {
-  return execFileSync('git', args, { cwd, timeout, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+function git(args, cwd, timeout = 30_000) {
+  return execFileSync('git', args, {
+    cwd,
+    timeout,
+    maxBuffer: GIT_MAX_BUFFER,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
 }
 
 /**
@@ -308,7 +316,7 @@ export function createArtifactManager(deps) {
       // enclosing repository (a checkout the tree sits inside) and commit the mission there.
       if (!existsSync(join(sharedDir, '.git'))) return nothing;
 
-      git(['add', '-A'], sharedDir);
+      git(['add', '-A'], sharedDir, 60_000);
       const status = git(['status', '--porcelain'], sharedDir);
       if (!status) {
         log('DEBUG', `commitAndSync: nothing new to stage for ${envelopeId}`);
@@ -329,7 +337,7 @@ export function createArtifactManager(deps) {
       // backticks, $, quotes or newlines.
       git(['config', 'user.name', author.name], sharedDir);
       git(['config', 'user.email', author.email], sharedDir);
-      git(['commit', '-m', message], sharedDir);
+      git(['commit', '-m', message], sharedDir, 60_000);
       const sha = git(['rev-parse', 'HEAD'], sharedDir);
       log('INFO', `commitAndSync: committed ${sha.slice(0, 8)} on ${branch}`);
 
