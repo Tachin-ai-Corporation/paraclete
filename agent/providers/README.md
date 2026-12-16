@@ -12,6 +12,7 @@ Workspace API clients (Drive, Calendar, Gmail, Docs, Sheets, Slides) the skills'
 | File | Does |
 |---|---|
 | `vertex-text.mjs` | Single-shot Vertex AI text calls with schema enforcement: classification, digests, the cortex's decision schemas |
+| `vertex-decisions.mjs` | Single-pass IAM-native Vertex AI Decisions API client (`gemini-decision-2` on `locations/global/decisions`) for calibrated binary, choice, and rubric scoring with zero output tokens |
 | `json-repair.mjs` | Recovers JSON from model output that is almost valid |
 | `channel.mjs` | Channel addresses and delivery: the dashboard and Google Chat |
 | `notifications.mjs` | Acknowledgments and status notes written to the person who asked |

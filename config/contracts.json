@@ -40,6 +40,8 @@
     "anthropic_temperature_models": [
       "claude-opus-4-6"
     ],
+    "decisions_model": "gemini-decision-2",
+    "decisions_timeout_ms": 10000,
     "gemini_explicit_cache": true,
     "gemini_explicit_cache_ttl_seconds": 3600,
     "gemini_tool_image_placement": "function-response"
@@ -104,6 +106,11 @@
     "ctx_verify_prior": 16000,
     "verify_prompt_max_chars": 100000,
     "verify_full_evidence_max_chars": 96000,
+    "verify_decisions_enabled": true,
+    "verify_decisions_pass_min": 0.9,
+    "verify_decisions_redflag_max": 0.12,
+    "verify_decisions_fail_max": 0.15,
+    "verify_decisions_max_chars": 400000,
     "synth_verify_min_chars": 400,
     "attack_duty_stakes_min": "consequential",
     "min_deliverable_chars": 1,

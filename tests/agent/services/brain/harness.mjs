@@ -137,7 +137,9 @@ export async function startBrain({ respond = organScript(), sessions = true, dep
     fetch: async () => { throw new Error('no network in tests'); },
     logger: () => {},
   });
-  const brain = buildBrain(runtime, { vertexText, gatewayToken: gateway.token, artifacts: null, clock, ...deps });
+  const brain = buildBrain(runtime, {
+    vertexText, vertexDecisions: null, gatewayToken: gateway.token, artifacts: null, clock, ...deps,
+  });
 
   const read = (path) => db.read(path);
   /** Every document under a collection at the root, decoded, with its id. */
