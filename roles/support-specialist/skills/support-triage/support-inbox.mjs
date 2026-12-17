@@ -24,6 +24,19 @@ export const USAGE = [
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
 const VALID_STATES = new Set(['unanswered', 'replied', 'automated', 'internal', 'skipped', 'all']);
 const AUTOMATED_LOCAL = /^(mailer-daemon|postmaster|noreply|no-reply|donotreply|do-not-reply|auto-confirm|calendar-notification|bounces?)@/i;
+const VOICEMAIL_NOTIFICATION_RE = /^(?:new\s+)?(?:voicemail|voice\s+message|text\s+message)\s+from\b/i;
+
+/**
+ * True when an inbound notification carries an actionable voicemail or SMS relay (rather than a
+ * silent missed-call hang-up). Pure.
+ *
+ * @param {object} msg
+ * @returns {boolean}
+ */
+export function isVoicemailNotification(msg) {
+  const subj = String(msg?.subject || '').trim();
+  return VOICEMAIL_NOTIFICATION_RE.test(subj) && !/\bmissed\s+call\b/i.test(subj);
+}
 const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 const DEFAULT_SCAN_LIMIT = 50;
 const MAX_SCAN_LIMIT = 200;
@@ -96,11 +109,11 @@ export function effectiveSender(msg, { groupAddresses = new Set() } = {}) {
   }
   if (isOwnGroupAddr(fromEmail)) {
     const xOrigEmail = extractEmailAddress(msg?.xOriginalSender || '');
+    const voicemailRelay = isVoicemailNotification(msg);
     if (
       xOrigEmail
       && !isOwnGroupAddr(xOrigEmail)
-      && !AUTOMATED_LOCAL.test(xOrigEmail)
-      && !/[._-]noreply@/i.test(xOrigEmail)
+      && (voicemailRelay || (!AUTOMATED_LOCAL.test(xOrigEmail) && !/[._-]noreply@/i.test(xOrigEmail)))
     ) {
       const cleanedName = fromName.replace(/\s*'?\s*via\s+.+$/i, '').replace(/^['"]+|['"]+$/g, '').trim();
       return { email: xOrigEmail, name: cleanedName, relayedBy: fromEmail || null };
@@ -138,8 +151,17 @@ export function classifyMessageSender(msg, { ourAddresses = new Set(), ourDomain
     return 'automated';
   }
 
+  if (isVoicemailNotification(msg)) {
+    return 'external';
+  }
+
   const { email } = effectiveSender(msg, { groupAddresses });
-  if (AUTOMATED_LOCAL.test(email) || /[._-]noreply@/i.test(email)) {
+  const xOrigEmail = extractEmailAddress(msg?.xOriginalSender || '');
+  if (
+    AUTOMATED_LOCAL.test(email)
+    || /[._-]noreply@/i.test(email)
+    || (ownGroup && xOrigEmail && (AUTOMATED_LOCAL.test(xOrigEmail) || /[._-]noreply@/i.test(xOrigEmail)))
+  ) {
     return 'automated';
   }
 
