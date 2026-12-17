@@ -9,7 +9,7 @@ import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { createLegalDeskClient } from '../../../../agent/providers/legal-desk.mjs';
 
-export const USAGE = 'Usage: legal-triage <matter-id> --matter-type <msa|nda|dpa|vendor|dsar|subpoena|litigation_hold|corporate|employment|ip|advisory> --priority <low|medium|high|urgent> --risk <low|medium|high|critical> --summary "<text>" [--playbook-status <aligned|deviations_found|escalate_counsel|incomplete_exhibits>] [--missing-exhibits "<list>"] [--compliance-tags "<a,b>"] [--sensitivity <internal|confidential|privileged_confidential|restricted_pii>] [--questions-json \'<json>\' | --questions-file <path>] [--extracted \'<json>\'] [--suggest-auto-receipt] [--url <https://...>] [--json]';
+export const USAGE = 'Usage: legal-triage <matter-id> --matter-type <msa|nda|dpa|vendor|dsar|subpoena|litigation_hold|corporate|employment|ip|advisory> --priority <low|medium|high|urgent> --risk <low|medium|high|critical> (--summary "<text>" | --summary-file <path>) [--brief "<text>" | --brief-file <path>] [--tags "<a,b>"] [--playbook-status <aligned|deviations_found|escalate_counsel|incomplete_exhibits>] [--missing-exhibits "<list>"] [--compliance-tags "<a,b>"] [--sensitivity <internal|confidential|privileged_confidential|restricted_pii>] [--questions-json \'<json>\' | --questions-file <path>] [--extracted \'<json>\'] [--suggest-auto-receipt] [--url <https://...>] [--json]';
 
 const MATTER_TYPES = new Set([
   'msa', 'nda', 'dpa', 'vendor', 'dsar', 'subpoena', 'litigation_hold', 'corporate', 'employment', 'ip', 'advisory',
@@ -36,6 +36,10 @@ export function parseArgs(argv) {
         priority: { type: 'string' },
         risk: { type: 'string' },
         summary: { type: 'string' },
+        'summary-file': { type: 'string' },
+        brief: { type: 'string' },
+        'brief-file': { type: 'string' },
+        tags: { type: 'string' },
         'playbook-status': { type: 'string' },
         'missing-exhibits': { type: 'string' },
         'compliance-tags': { type: 'string' },
@@ -64,8 +68,17 @@ export function parseArgs(argv) {
   if (!PRIORITIES.has(priority)) return { error: '--priority must be low, medium, high, or urgent' };
   const risk = String(values.risk || 'medium').trim().toLowerCase();
   if (!RISKS.has(risk)) return { error: '--risk must be low, medium, high, or critical' };
-  const summary = String(values.summary || '').trim();
-  if (!summary) return { error: '--summary "<text>" is required' };
+  if (values.summary !== undefined && values['summary-file'] !== undefined) {
+    return { error: 'use either --summary or --summary-file, not both' };
+  }
+  const summary = values.summary !== undefined ? String(values.summary).trim() : '';
+  const summaryFile = values['summary-file'] !== undefined ? String(values['summary-file']).trim() : '';
+  if (!summary && !summaryFile) return { error: '--summary "<text>" or --summary-file <path> is required' };
+  if (values.brief !== undefined && values['brief-file'] !== undefined) {
+    return { error: 'use either --brief or --brief-file, not both' };
+  }
+  const brief = values.brief !== undefined ? String(values.brief).trim() : '';
+  const briefFile = values['brief-file'] !== undefined ? String(values['brief-file']).trim() : '';
 
   const playbookStatus = values['playbook-status'] ? String(values['playbook-status']).trim().toLowerCase() : null;
   if (playbookStatus && !PLAYBOOK_STATUSES.has(playbookStatus)) {
@@ -97,6 +110,12 @@ export function parseArgs(argv) {
     priority,
     risk,
     summary,
+    summaryFile,
+    brief,
+    briefFile,
+    tags: values.tags
+      ? values.tags.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : [],
     playbookStatus,
     missingExhibits: values['missing-exhibits']
       ? values['missing-exhibits'].split(',').map((s) => s.trim()).filter(Boolean)
@@ -132,6 +151,10 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
+    const summaryText = String(args.summaryFile ? read(args.summaryFile) : args.summary).trim();
+    if (!summaryText) return fail('summary text cannot be empty', 2);
+    const executiveSummary = (args.briefFile ? String(read(args.briefFile)).trim() : args.brief) || null;
+
     let questionsForCounsel = null;
     if (args.questionsJson !== undefined || args.questionsFile !== undefined) {
       const raw = args.questionsFile ? read(args.questionsFile) : args.questionsJson;
@@ -145,7 +168,9 @@ export async function main(argv, deps = {}) {
       matterType: args.matterType,
       priority: args.priority,
       riskLevel: args.risk,
-      summary: args.summary,
+      summary: summaryText,
+      ...(executiveSummary ? { executiveSummary } : {}),
+      ...(args.tags.length ? { tags: args.tags } : {}),
       ...(args.playbookStatus ? { playbookStatus: args.playbookStatus } : {}),
       ...(args.missingExhibits.length ? { missingExhibits: args.missingExhibits } : {}),
       ...(args.complianceTags.length ? { complianceTags: args.complianceTags } : {}),

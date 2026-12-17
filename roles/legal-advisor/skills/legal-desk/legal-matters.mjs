@@ -2,6 +2,7 @@
 // roles/legal-advisor/skills/legal-desk/legal-matters.mjs: lists, inspects, creates, assigns, and
 // updates unified @legal intake matters in paraclete-legal-desk via OIDC service authentication.
 
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
@@ -10,7 +11,7 @@ import { createLegalDeskClient } from '../../../../agent/providers/legal-desk.mj
 export const USAGE = [
   'Usage: legal-matters list [--status <s1,s2>] [--queue <q>] [--matter-type <t>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--full] [--url <https://...>] [--json]',
   '       legal-matters get <matter-id> [--url <https://...>] [--json]',
-  '       legal-matters create --title "<title>" --matter-type <type> [--requester <email>] [--priority <low|medium|high|urgent>] [--summary "<text>"] [--url <https://...>] [--json]',
+  '       legal-matters create --title "<title>" --matter-type <type> [--requester <email>] [--priority <low|medium|high|urgent>] [--summary "<text>" | --summary-file <path>] [--body "<text>" | --body-file <path>] [--tags "<a,b>"] [--drive-docs "<id1,id2>"] [--channel <email|internal|proactive|chat>] [--url <https://...>] [--json]',
   '       legal-matters status <matter-id> --to <new|agent_preparing|needs_counsel|counterparty_waiting|reopened|executed_vault|closed|quarantine> [--reason "<text>"] [--url <https://...>] [--json]',
   '       legal-matters assign <matter-id> (--to <email> | --unassign) [--url <https://...>] [--json]',
 ].join('\n');
@@ -68,6 +69,12 @@ export function parseArgs(argv) {
         requester: { type: 'string' },
         priority: { type: 'string' },
         summary: { type: 'string' },
+        'summary-file': { type: 'string' },
+        body: { type: 'string' },
+        'body-file': { type: 'string' },
+        tags: { type: 'string' },
+        'drive-docs': { type: 'string' },
+        channel: { type: 'string' },
         to: { type: 'string' },
         reason: { type: 'string' },
         unassign: { type: 'boolean' },
@@ -115,6 +122,12 @@ export function parseArgs(argv) {
     if (!matterType) return { error: '--matter-type <type> is required' };
     const priority = String(values.priority || 'medium').trim().toLowerCase();
     if (!VALID_PRIORITIES.has(priority)) return { error: '--priority must be low, medium, high, or urgent' };
+    if (values.summary !== undefined && values['summary-file'] !== undefined) {
+      return { error: 'use either --summary or --summary-file, not both' };
+    }
+    if (values.body !== undefined && values['body-file'] !== undefined) {
+      return { error: 'use either --body or --body-file, not both' };
+    }
     return {
       ...common,
       title,
@@ -122,6 +135,12 @@ export function parseArgs(argv) {
       requester: values.requester ? values.requester.trim().toLowerCase() : '',
       priority,
       summary: values.summary ? values.summary.trim() : '',
+      summaryFile: values['summary-file'] ? String(values['summary-file']).trim() : '',
+      body: values.body ? values.body.trim() : '',
+      bodyFile: values['body-file'] ? String(values['body-file']).trim() : '',
+      tags: values.tags ? values.tags.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : [],
+      driveDocs: values['drive-docs'] ? values['drive-docs'].split(',').map((s) => s.trim()).filter(Boolean) : [],
+      channel: values.channel ? String(values.channel).trim().toLowerCase() : '',
     };
   }
 
@@ -152,6 +171,7 @@ export function parseArgs(argv) {
 export async function main(argv, deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
+  const read = deps.readFile || ((p) => readFileSync(p, 'utf8'));
   const fail = (msg, code = 1) => { stderr.write(`legal-matters: ${msg}\n`); return code; };
 
   const args = parseArgs(argv);
@@ -199,12 +219,18 @@ export async function main(argv, deps = {}) {
     }
 
     if (args.sub === 'create') {
+      const summary = args.summaryFile ? String(read(args.summaryFile)).trim() : args.summary;
+      const body = args.bodyFile ? String(read(args.bodyFile)).trim() : args.body;
       const data = await client.createMatter({
         title: args.title,
         matterType: args.matterType,
         ...(args.requester ? { requesterEmail: args.requester } : {}),
         priority: args.priority,
-        ...(args.summary ? { summary: args.summary } : {}),
+        ...(summary ? { summary } : {}),
+        ...(body ? { body } : {}),
+        ...(args.tags.length ? { tags: args.tags } : {}),
+        ...(args.driveDocs.length ? { driveDocIds: args.driveDocs } : {}),
+        ...(args.channel ? { intakeChannel: args.channel } : {}),
       });
       if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
       const m = data.matter || data;

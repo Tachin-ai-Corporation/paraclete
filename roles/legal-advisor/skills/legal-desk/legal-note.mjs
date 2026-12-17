@@ -8,7 +8,7 @@ import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
 import { createLegalDeskClient } from '../../../../agent/providers/legal-desk.mjs';
 
-export const USAGE = 'Usage: legal-note <matter-id> (--body "<text>" | --stdin) [--url <https://...>] [--json]';
+export const USAGE = 'Usage: legal-note <matter-id> (--body "<text>" | --stdin | --file <path>) [--url <https://...>] [--json]';
 
 /**
  * Parses CLI arguments for `legal-note`.
@@ -25,6 +25,7 @@ export function parseArgs(argv) {
       options: {
         body: { type: 'string' },
         stdin: { type: 'boolean' },
+        file: { type: 'string' },
         url: { type: 'string' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -38,13 +39,15 @@ export function parseArgs(argv) {
   if (positionals.length !== 1) return { error: 'exactly one <matter-id> is required' };
   const id = String(positionals[0] || '').trim();
   if (!id || id.includes('/')) return { error: `invalid matter id '${positionals[0]}'` };
-  if (values.body !== undefined && values.stdin) return { error: 'use either --body or --stdin, not both' };
-  if (values.body === undefined && !values.stdin) return { error: 'note body required: pass --body "<text>" or --stdin' };
+  const sources = [values.body !== undefined, values.stdin === true, values.file !== undefined].filter(Boolean).length;
+  if (sources > 1) return { error: 'use only one of --body, --stdin, or --file' };
+  if (sources === 0) return { error: 'note body required: pass --body "<text>", --stdin, or --file <path>' };
 
   return {
     id,
     body: values.body,
     stdin: values.stdin === true,
+    file: values.file ? String(values.file).trim() : '',
     url: values.url || '',
     json: values.json === true,
   };
@@ -60,6 +63,7 @@ export function parseArgs(argv) {
 export async function main(argv, deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
+  const read = deps.readFile || ((p) => readFileSync(p, 'utf8'));
   const fail = (msg, code = 1) => { stderr.write(`legal-note: ${msg}\n`); return code; };
 
   const args = parseArgs(argv);
@@ -67,7 +71,8 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
-    const body = String(args.stdin ? (deps.stdinText ?? readFileSync(0, 'utf8')) : args.body).trim();
+    const raw = args.stdin ? (deps.stdinText ?? readFileSync(0, 'utf8')) : (args.file ? read(args.file) : args.body);
+    const body = String(raw).trim();
     if (!body) return fail('note body cannot be empty', 2);
 
     const runtime = deps.runtime || (!deps.client && !args.url ? createCliRuntime({ stderr }) : null);
