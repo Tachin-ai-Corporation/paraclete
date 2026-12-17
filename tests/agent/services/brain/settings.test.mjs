@@ -80,7 +80,11 @@ test('the brain settings are complete and copy, never share, the frozen contract
   assert.deepEqual(Object.keys(s.intakeDecisions).sort(), Object.keys(INTAKE_DECISIONS_DEFAULTS).sort());
   assert.equal(s.memoryDecisions.enabled, contracts.memory.recall_decisions_enabled);
   assert.equal(s.memoryDecisions.minScore, MEMORY_RERANK_DEFAULTS.minScore);
+  assert.equal(s.memoryDecisions.shortcircuitEnabled, contracts.memory.recall_shortcircuit_enabled);
+  assert.equal(s.memoryDecisions.lessonGateEnabled, contracts.memory.lesson_gate_decisions_enabled);
   assert.equal(s.memoryDecisions.kbMinScore, KB_RERANK_DEFAULTS.minScore);
+  assert.equal(s.synthDecisions.enabled, contracts.brain.synth_decisions_enabled);
+  assert.equal(s.planPreflightDecisions.enabled, contracts.brain.plan_preflight_decisions_enabled);
   s.compaction.trigger_pct = 0.1;
   assert.notEqual(contracts.compaction.trigger_pct, 0.1);
 });

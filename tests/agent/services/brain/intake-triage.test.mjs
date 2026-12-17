@@ -78,6 +78,21 @@ describe('evaluateIntakeDecision', () => {
     assert.equal(contract.decision.stakes, 'consequential');
     assert.equal(contract.decision.intent, 'decide');
     assert.equal(contract.decision.project_id, 'legal');
+
+    const recurringLive = evaluateIntakeDecision({
+      classification: { choice: 'new_mission', probabilities: { new_mission: 0.94, respond: 0.01, continue: 0.01, attach: 0.04, cancel: 0 } },
+      self_contained: { noul: 0.96 },
+      stakes: { choice: 'routine', probabilities: { routine: 0.97, consequential: 0.02, irreversible: 0.01 } },
+      is_routine_lookup: { noul: 0.95 },
+      is_duplicate_of_recent: { noul: 0.72 },
+      live_state_refresh: { noul: 0.94 },
+    }, {
+      inbound: { text: 'List the events on your own Google Calendar for today.' },
+      recentMissions: [{ id: 'w-prev', instruction: 'List calendar events for today', output: 'No events' }],
+      defaultProjectId: 'general',
+    });
+    assert.equal(recurringLive.fastPath, true);
+    assert.equal(recurringLive.decision.intent, 'lookup');
   });
 
   it('fast-paths clear continue (needs_input/blocked) and cancel targets', () => {

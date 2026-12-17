@@ -12,6 +12,7 @@
 
 import { readFileSync } from 'node:fs';
 import { createDriveClient } from '../../providers/drive.mjs';
+import { createVertexDecisions } from '../../providers/vertex-decisions.mjs';
 import { SERVICES, serviceUnit } from './systemd.mjs';
 import { detached, thenRun } from './command-queue.mjs';
 import { probeGateway, waitForGateway } from './gateway-probe.mjs';
@@ -56,6 +57,17 @@ export function createHandlers({
 }) {
   const { contracts, instance, paths, db, collections, subcollections, log, gatewayUrl, fetch } = runtime;
   const driveClient = createDrive || (() => createDriveClient({ instance, getAccessToken: runtime.getAccessToken, fetch }));
+  const decisionsClient = instance?.project
+    ? createVertexDecisions({
+      projectId: instance.project,
+      location: contracts.vertex?.location || 'global',
+      model: contracts.vertex?.decisions_model || 'gemini-decision-2',
+      timeoutMs: contracts.vertex?.decisions_timeout_ms || 10000,
+      logger: (level, message) => log(level, message),
+      getAccessToken: runtime.getAccessToken,
+      fetch,
+    })
+    : null;
   const nowIso = () => now().toISOString();
   const store = { db, collections, subcollections, contracts, paths, instance, readText, log, nowIso };
 
@@ -197,7 +209,7 @@ export function createHandlers({
       run: () => checkDrive({ drive: driveClient(), db, now }),
     },
     kb_sync: {
-      run: (params, ctx) => runKbSync({ drive: driveClient(), db, params, now, actor: ctx.requestedBy || 'admin' }),
+      run: (params, ctx) => runKbSync({ drive: driveClient(), db, params, decisions: decisionsClient, log, now, actor: ctx.requestedBy || 'admin' }),
     },
     workspace_check: {
       run: async (params, ctx) => {

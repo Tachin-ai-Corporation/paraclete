@@ -69,7 +69,9 @@ import { extractResources, mergeResources, renderResources, seedFromProse } from
 import { buildResultPacket } from './result-packet.mjs';
 import { isMilestoneVerdict } from './finalization.mjs';
 import { deriveStepKey, completedStep, recordStep, clearCheckpointSteps } from './step-ledger.mjs';
+import { isDeliveryCriticalIntent } from './agent-output.mjs';
 import { applyMotorCheck, prepareRetry, withEvidenceWarnings } from './task-outcome.mjs';
+import { judgeMotorRecovery } from './task-outcome-decisions.mjs';
 import { DEFAULT_MAX_PARALLEL_TASKS, isCheckpointReadOnly, partitionTaskBatches } from './parallel-safety.mjs';
 
 /** The organs a checkpoint task may run on. Planning and verifying organs never run tasks. */
@@ -92,6 +94,8 @@ export const EXECUTOR_DEFAULTS = Object.freeze({
   defaultBranch: 'main', // default; callers pass the contracts value (git.default_branch)
   transitionGuard: 'enforce', // default; callers pass the contracts value (brain.transition_guard)
   maxParallelTasks: DEFAULT_MAX_PARALLEL_TASKS, // default; callers pass the contracts value (brain.max_parallel_tasks)
+  motorRecoveryDecisionsEnabled: true, // default; callers pass brain.motor_recovery_decisions_enabled
+  motorRecoveryMin: 0.85, // default; callers pass brain.motor_recovery_min
 });
 
 // Agent-facing: how to weigh the known-resources block against other sources of an id. A planner
@@ -208,6 +212,7 @@ export function createCheckpointExecutor(deps = {}) {
     db, callAgent, writeHistory, approvals, generateId,
     projects = null, artifacts = null, missionDir = null,
     summarizeForDelivery = null, addressFromMeta = null,
+    decisions = null,
     clock = Date.now,
   } = deps;
   // The cerebellum's milestone check, handed in: agent/work never imports an organ (agent/README.md).
@@ -487,7 +492,20 @@ export function createCheckpointExecutor(deps = {}) {
     log('INFO', `[checkpoint-executor] CP${cpNum} Task ${taskNum}: ${t.organ}${t.tier === 'fast' ? ' (tier=fast)' : ''} — ${t.text.substring(0, 60)}`);
     const payload = buildPayload({ envelope, plan, cpNum, t, allResults, cpResults });
 
-    let checked = applyMotorCheck(await dispatch(t.organ, payload), { organ: t.organ, taskText: t.text });
+    const firstDispatch = await dispatch(t.organ, payload);
+    let checked = applyMotorCheck(firstDispatch, { organ: t.organ, taskText: t.text });
+    if (t.organ === 'motor' && (!checked.result.success || checked.recoveredFrom)) {
+      const judged = await judgeMotorRecovery({
+        checked,
+        rawResult: firstDispatch,
+        taskText: t.text,
+        requireActionRecovery: isDeliveryCriticalIntent(t.text),
+        decisions,
+        settings: { enabled: s.motorRecoveryDecisionsEnabled, recoveryMin: s.motorRecoveryMin },
+        log,
+      });
+      checked = judged.checked;
+    }
     if (checked.recoveredFrom) log('WARN', `[checkpoint-executor] CP${cpNum} T${taskNum}: the motor recovered from "${checked.recoveredFrom}" and produced a result; the cerebellum arbitrates`);
     const first = prepareRetry(checked.result);
     let result = first.result;

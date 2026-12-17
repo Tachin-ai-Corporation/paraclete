@@ -18,6 +18,7 @@ export const INTAKE_DECISIONS_DEFAULTS = Object.freeze({
   stakesMin: 0.75,
   projectMin: 0.8,
   dupMax: 0.25,
+  liveRefreshMin: 0.8,
   lookupMin: 0.85,
 });
 
@@ -113,10 +114,10 @@ export function buildIntakeDecisionRequest({
     classification: choiceQuestion(
       'How should the brain route this inbound message given the conversation, active missions, and recent missions?',
       {
-        new_mission: 'A genuinely distinct new task, request, lookup, review, draft, check, or action to execute that does not duplicate a recent completed mission and does not primarily continue, attach to, or cancel an active mission.',
+        new_mission: 'A genuinely distinct new task, request, live check/lookup (e.g., today calendar, unread emails, latest Drive files), review, draft, or action to execute — even if a similar check ran in an earlier completed mission.',
         respond: 'Purely conversational or informational turn answerable from conversation, memory, or visible work status with NO tools, lookups, writes, or execution needed (greetings, thanks, status questions about visible work, clarifications already answerable).',
         continue: 'Answers an active needs_input question, provides info to unblock a blocked mission, or asks to resume or retry stalled work.',
-        attach: 'Follow-up instruction for active/waiting work, or repeats essentially the same goal/action as a recent completed mission.',
+        attach: 'Follow-up instruction for active/waiting work, or asks for the exact same static/offline deliverable already completed in Recent Completed Missions (not a fresh live check).',
         cancel: 'Explicitly asks to stop, abort, or cancel an active, queued, waiting, blocked, or paused mission.',
       },
     ),
@@ -150,6 +151,13 @@ export function buildIntakeDecisionRequest({
       {
         trueDescription: 'Same task/goal/target already completed recently (should be attached/deduped rather than run fresh).',
         falseDescription: 'Distinct request or different target/period/action from recent completed missions.',
+      },
+    );
+    questions.live_state_refresh = noulQuestion(
+      'Does this message ask to inspect or refresh mutable live external state (current calendar events, unread/recent inbox messages, live Drive folder contents, or current system status) rather than repeating a static artifact?',
+      {
+        trueDescription: 'Requests live current state (calendar, inbox, folder listing, service status) where fresh execution is needed even if checked before.',
+        falseDescription: 'Static generation/review/action not requiring a fresh live external read, or conversational reference.',
       },
     );
   }
@@ -226,6 +234,7 @@ export function evaluateIntakeDecision(answers, {
   const lookupScore = readNoulScore(answers.is_routine_lookup) ?? 0;
   const hasRecent = (recentMissions || []).length > 0;
   const dupScore = hasRecent ? (readNoulScore(answers.is_duplicate_of_recent) ?? 0) : 0;
+  const liveRefreshScore = hasRecent ? (readNoulScore(answers.live_state_refresh) ?? 0) : 0;
 
   const active = (activeEnvelopes || []).slice(0, MAX_ACTIVE_ITEMS);
   const targetAns = active.length > 0 ? readChoiceAnswer(answers.active_target) : { choice: 'none', confidence: 1, probabilities: { none: 1 } };
@@ -246,6 +255,7 @@ export function evaluateIntakeDecision(answers, {
     stakesProb,
     lookupScore,
     dupScore,
+    liveRefreshScore,
     targetKey,
     targetProb,
     project: projectAns?.choice || null,
@@ -272,7 +282,7 @@ export function evaluateIntakeDecision(answers, {
     if (selfContained === null || selfContained < cfg.selfContainedMin) {
       return { fastPath: false, reason: 'not-self-contained', scores };
     }
-    if (hasRecent && dupScore > cfg.dupMax) {
+    if (hasRecent && dupScore > cfg.dupMax && liveRefreshScore < cfg.liveRefreshMin) {
       return { fastPath: false, reason: 'possible-recent-duplicate', scores };
     }
     if (active.length > 0) {

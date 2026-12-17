@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
 import { createDriveClient } from '../../agent/providers/drive.mjs';
+import { createVertexDecisions } from '../../agent/providers/vertex-decisions.mjs';
 import { getCompanySource, resolveKnowledgeProjectId } from '../../agent/work/company-knowledge.mjs';
 import { syncAllRegisteredDriveSources, syncDriveTarget } from '../../agent/work/company-knowledge-sync.mjs';
 
@@ -63,11 +64,21 @@ export async function main(argv, deps = {}) {
     const project = resolveKnowledgeProjectId(settingsDoc, runtime.instance.project, addonsDoc);
     const kbDb = deps.kbDb || (typeof runtime.db.forProject === 'function' ? runtime.db.forProject(project) : runtime.db);
     const drive = deps.drive || createDriveClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch });
+    const decisions = deps.decisions !== undefined
+      ? deps.decisions
+      : (runtime.instance?.project
+        ? createVertexDecisions({
+          projectId: runtime.instance.project,
+          getAccessToken: runtime.getAccessToken,
+          fetch: runtime.fetch,
+          logger: (level, msg) => { if (level === 'WARN') stderr.write(`${msg}\n`); },
+        })
+        : null);
     const actor = runtime.identity?.email || 'agent';
 
     let result;
     if (args.all) {
-      result = await syncAllRegisteredDriveSources({ drive, kbDb, actor, force: args.force });
+      result = await syncAllRegisteredDriveSources({ drive, kbDb, actor, force: args.force, decisions });
     } else if (args.sourceId) {
       const src = await getCompanySource(kbDb, args.sourceId);
       if (!src || !src.driveId) {
@@ -83,6 +94,7 @@ export async function main(argv, deps = {}) {
         importQa: args.qaSheet || src.syncMode === 'qa_sheet',
         actor,
         force: args.force,
+        decisions,
       });
     } else {
       result = await syncDriveTarget({
@@ -93,6 +105,7 @@ export async function main(argv, deps = {}) {
         importQa: args.qaSheet,
         actor,
         force: args.force,
+        decisions,
       });
     }
 

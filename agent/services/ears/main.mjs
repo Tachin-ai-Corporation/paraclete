@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServiceRuntime, effectiveServiceModels, readAdminSettings } from '../service-runtime.mjs';
 import { initChannel, listSpaces, findDirectMessage } from '../../providers/channel.mjs';
+import { createVertexDecisions } from '../../providers/vertex-decisions.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
 import { CHAT_READ } from '../../auth/workspace-scopes.mjs';
@@ -109,6 +110,19 @@ export function createEars(runtime, deps = {}) {
     getAccessToken: runtime.getAccessToken,
     fetch: runtime.fetch,
   });
+  const vertexDecisions = deps.decisions !== undefined
+    ? deps.decisions
+    : (instance.project
+      ? createVertexDecisions({
+        projectId: instance.project,
+        location: contracts.vertex?.location || 'global',
+        model: contracts.vertex?.decisions_model || 'gemini-decision-2',
+        timeoutMs: contracts.vertex?.decisions_timeout_ms || 10000,
+        logger: (level, message) => log(level, message),
+        getAccessToken: runtime.getAccessToken,
+        fetch: runtime.fetch,
+      })
+      : null);
   const preprocess = createPreprocessor({
     enabled: cfg.preprocess?.enabled,
     prompt: preprocessPrompt,
@@ -118,6 +132,9 @@ export function createEars(runtime, deps = {}) {
       temperature: cfg.preprocess?.temperature,
       disableThinking: contracts.utility.disable_thinking,
     },
+    decisions: vertexDecisions,
+    gateEnabled: cfg.preprocess?.decisions_gate_enabled,
+    gateMin: cfg.preprocess?.decisions_gate_min,
     log,
     now,
   });

@@ -11,6 +11,7 @@
 import {
   extractFailSummary, extractPassCaveat, extractVerdict, isMissingEvidenceFail, stakesAtLeast,
 } from '../../../organs/cerebellum/verdict.mjs';
+import { trySynthDecisionFastPass } from '../../../organs/cerebellum/synth-verify.mjs';
 import { expandToolResults, TOOL_RESULTS_COLLECTION } from '../../../context/tool-record.mjs';
 import { finalizeBlockedBySpine } from '../../../work/checkpoint-spine.mjs';
 import { renderCaveatSection } from '../../../work/finalization.mjs';
@@ -211,6 +212,27 @@ export async function handleSynthesize(ctx, deps) {
     const fullBudget = settings.verify?.verifyFullEvidenceMaxChars || 60000;
     const established = establishedEvidence(priorResults, priorBudget);
     const known = renderResources(envelope.context?.resources, { limit: settings.resourceLedger?.recallLimit ?? 40 });
+    const d2Gate = await trySynthDecisionFastPass({
+      missionId: envelope.id,
+      acceptCriteria: envelope.accept_criteria,
+      synthesis: output,
+      established,
+      knownResources: known,
+      stakes,
+      attackStakesMin: settings.attackStakesMin,
+      decisions: deps.decisions || null,
+      settings: settings.synthDecisions,
+      log,
+    });
+    if (d2Gate.action === 'fast_pass') {
+      const section = renderCaveatSection(Array.isArray(envelope._milestone_caveats) ? envelope._milestone_caveats : []);
+      if (section) {
+        output = `${output}${section}`;
+        log('INFO', `[TELEMETRY] completion_caveat mission=${envelope.id}`);
+      }
+      await completeEnvelope(envelope, { status: 'complete', output, priorResults, historyDetail: 'Synthesized response' });
+      return { exit: true };
+    }
     const buildSynthPrompt = (evidenceHeading, evidenceText, extraNotice = '') => [
       'Verify that this mission synthesis meets the acceptance criteria. It is what the person',
       'will read: judge whether it claims more than the work established and whether it keeps',

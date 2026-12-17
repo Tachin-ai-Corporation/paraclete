@@ -91,6 +91,8 @@ export function executorSettings(c) {
     defaultBranch: c.git.default_branch,
     transitionGuard: c.brain.transition_guard,
     maxParallelTasks: c.brain.max_parallel_tasks,
+    motorRecoveryDecisionsEnabled: c.brain.motor_recovery_decisions_enabled,
+    motorRecoveryMin: c.brain.motor_recovery_min,
   };
 }
 
@@ -170,13 +172,29 @@ export function brainSettings(c) {
       stakesMin: c.brain.intake_decisions_stakes_min,
       projectMin: c.brain.intake_decisions_project_min,
       dupMax: c.brain.intake_decisions_dup_max,
+      liveRefreshMin: c.brain.intake_decisions_live_refresh_min,
       lookupMin: c.brain.intake_decisions_lookup_min,
+    },
+    synthDecisions: {
+      enabled: c.brain.synth_decisions_enabled,
+      passMin: c.brain.synth_decisions_pass_min,
+      redflagMax: c.brain.synth_decisions_redflag_max,
+    },
+    planPreflightDecisions: {
+      enabled: c.brain.plan_preflight_decisions_enabled,
+      gateMin: c.brain.plan_preflight_gate_min,
+      fastTierMin: c.brain.plan_preflight_fast_tier_min,
+      playbookMin: c.brain.plan_preflight_playbook_min,
     },
     memoryDecisions: {
       enabled: c.memory.recall_decisions_enabled,
       minScore: c.memory.recall_decisions_min_score,
       maxCandidates: c.memory.recall_decisions_max_candidates,
       topK: c.memory.recall_decisions_top_k,
+      shortcircuitEnabled: c.memory.recall_shortcircuit_enabled,
+      deepHistoryMax: c.memory.recall_deep_history_max,
+      lessonGateEnabled: c.memory.lesson_gate_decisions_enabled,
+      lessonGateMin: c.memory.lesson_gate_min,
       kbEnabled: c.memory.kb_decisions_enabled,
       kbMinScore: c.memory.kb_decisions_min_score,
       kbMaxCandidates: c.memory.kb_decisions_max_candidates,
