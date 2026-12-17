@@ -24,6 +24,7 @@ const VALID_STATUSES = new Set([
   'new', 'needs_review', 'open', 'waiting_on_customer', 'reopened', 'escalated', 'resolved', 'spam_quarantine',
 ]);
 const UNTRIAGED_CHECK_STATUSES = new Set(['new', 'reopened', 'open', 'needs_review', 'escalated']);
+const AUTOMATED_QUARANTINE_SENDER = /^(mailer-daemon|postmaster|bounces?|noreply|no-reply|donotreply|do-not-reply|voice-noreply)@/i;
 
 /**
  * Strips bulky draft prose and internal Firestore metadata from a ticket list row while keeping
@@ -182,11 +183,12 @@ export async function main(argv, deps = {}) {
     if (args.sub === 'snapshot') {
       const nowMs = (deps.now || Date.now)();
       const checkGmail = Boolean(args.intake || deps.gmail);
-      const [policiesRes, allRes, activeRes, waitingRes, gmailScan] = await Promise.all([
+      const [policiesRes, allRes, activeRes, waitingRes, quarantineRes, gmailScan] = await Promise.all([
         typeof client.listPolicies === 'function' ? client.listPolicies({}) : Promise.resolve({ policies: [] }),
         client.listTickets({ limit: 200, detail: 'compact' }),
         client.listTickets({ status: 'new,open,needs_review,reopened,escalated', limit: 100, detail: 'compact' }),
         client.listTickets({ status: 'waiting_on_customer', limit: 100, detail: 'compact' }),
+        client.listTickets({ status: 'spam_quarantine', limit: 50, detail: 'compact' }),
         (async () => {
           if (!checkGmail) return null;
           const gmail = deps.gmail || (runtime
@@ -216,6 +218,7 @@ export async function main(argv, deps = {}) {
       const enabledPolicies = policies.filter((p) => p.enabled);
       const activeTickets = (activeRes?.tickets || []).map(compactTicketRow);
       const waitingTickets = (waitingRes?.tickets || []).map(compactTicketRow);
+      const quarantineTickets = (quarantineRes?.tickets || []).map(compactTicketRow);
       const untriagedTickets = activeTickets.filter((t) => (
         UNTRIAGED_CHECK_STATUSES.has(t.status) && (!t.aiTriage || t.status === 'new' || t.status === 'reopened')
       ));
@@ -224,8 +227,20 @@ export async function main(argv, deps = {}) {
         const refMs = Date.parse(t.lastActionAt || t.lastMessageAt || t.createdAt || '');
         return Number.isFinite(refMs) ? (nowMs - refMs) >= waitingThresholdMs : (Number(t.ageMs) || 0) >= waitingThresholdMs;
       });
+      const quarantineWindowMs = args.days * 24 * 3_600_000;
+      const recentQuarantinedTickets = quarantineTickets.filter((t) => {
+        const sender = String(t.requester?.email || '').trim().toLowerCase();
+        if (sender && AUTOMATED_QUARANTINE_SENDER.test(sender)) return false;
+        const createdMs = Date.parse(t.createdAt || t.lastMessageAt || '');
+        return Number.isFinite(createdMs) ? (nowMs - createdMs) <= quarantineWindowMs : true;
+      });
+      const suspectedRelayQuarantine = recentQuarantinedTickets.filter(
+        (t) => t.quarantineReason === 'relayed_group_dmarc_fail_unconfigured',
+      );
 
-      const knownThreadIds = new Set((allRes?.tickets || []).map((t) => t.gmailThreadId).filter(Boolean));
+      const knownThreadIds = new Set(
+        [...(allRes?.tickets || []), ...quarantineTickets].map((t) => t.gmailThreadId).filter(Boolean),
+      );
       const inboxCheck = gmailScan ? {
         query: gmailScan.query,
         capped: gmailScan.capped,
@@ -236,6 +251,7 @@ export async function main(argv, deps = {}) {
 
       const quietQueue = activeTickets.length === 0
         && untriagedTickets.length === 0
+        && suspectedRelayQuarantine.length === 0
         && (!inboxCheck || inboxCheck.unsyncedExternalThreads.length === 0);
 
       const snapshot = {
@@ -247,11 +263,13 @@ export async function main(argv, deps = {}) {
         activeTickets,
         untriagedTickets,
         agingWaitingTickets,
+        recentQuarantinedTickets,
         inboxCheck,
       };
       if (args.json) { stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`); return 0; }
       stdout.write(
         `Support Desk snapshot: quiet=${snapshot.quietQueue} | active=${activeTickets.length} (untriaged=${untriagedTickets.length}) | agingWaiting(>=${args.waitingHours}h)=${agingWaitingTickets.length}`
+        + `${recentQuarantinedTickets.length > 0 ? ` | quarantined(${args.days}d)=${recentQuarantinedTickets.length}` : ''}`
         + `${inboxCheck ? ` | unsyncedExternal=${inboxCheck.unsyncedExternalThreads.length}` : ''}\n`,
       );
       return 0;

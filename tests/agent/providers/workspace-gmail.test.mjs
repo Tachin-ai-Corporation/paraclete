@@ -112,12 +112,16 @@ describe('the mailbox', () => {
           { name: 'Delivered-To', value: 'agent@example.com' },
           { name: 'Mailing-list', value: 'list support@example.com; contact support+owners@example.com' },
           { name: 'X-Original-Sender', value: 'pat@example.org' },
+          { name: 'Authentication-Results', value: 'mx.google.com; arc=pass; spf=pass; dmarc=fail' },
+          { name: 'ARC-Authentication-Results', value: 'i=1; mx.google.com; dkim=pass header.i=@example.org' },
         ],
       },
     };
     const parsed = parseMessage(groupRaw);
     assert.equal(parsed.deliveredTo, 'agent@example.com');
     assert.equal(parsed.mailingList, 'list support@example.com; contact support+owners@example.com');
+    assert.equal(parsed.authenticationResults, 'mx.google.com; arc=pass; spf=pass; dmarc=fail');
+    assert.deepEqual(parsed.arcAuthenticationResults, ['i=1; mx.google.com; dkim=pass header.i=@example.org']);
     assert.equal(parsed.xOriginalSender, 'pat@example.org');
 
     const summary = summarizeMessage(groupRaw);

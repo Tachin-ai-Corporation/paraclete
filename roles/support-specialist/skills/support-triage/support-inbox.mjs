@@ -533,7 +533,7 @@ export async function resolveTeamIdentity(gmail, opts = {}) {
 }
 
 export function buildScanQuery({ query, intake, days }) {
-  let q = query || (intake ? `(to:${intake} OR cc:${intake})` : 'in:inbox');
+  let q = query || (intake ? `(to:${intake} OR cc:${intake} OR list:${intake})` : 'in:inbox');
   if (days && !/\b(newer_than|after):/i.test(q)) q = `${q} newer_than:${days}d`;
   return q.trim();
 }
