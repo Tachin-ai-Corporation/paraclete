@@ -10,7 +10,6 @@ import { resolveKnowledgeHub } from '../../../agent/work/company-knowledge-hub.m
 import {
   abstractDocument,
   chunkDocumentText,
-  classifyCompanyKnowledgeWithDecisions,
   evaluateSourceFreshness,
   inferKnowledgeLayer,
   parseCsvRows,
@@ -22,6 +21,10 @@ import {
   upsertCompanyPrecedent,
   upsertCompanySource,
 } from '../../../agent/work/company-knowledge.mjs';
+import {
+  classifyCompanyKnowledgeWithDecisions,
+  searchCompanyKnowledgeWithDecisions,
+} from '../../../agent/work/company-knowledge-decisions.mjs';
 
 function makeFakeDb() {
   const store = new Map();
@@ -339,7 +342,7 @@ test('searchCompanyKnowledge reranks semantic hits with Decision2 and classifyCo
   const lexicalOnly = await searchCompanyKnowledge(db, { query: 'pantry retention receipts', limit: 2 });
   assert.equal(lexicalOnly[0].id, 'src-snacks');
 
-  const semanticHits = await searchCompanyKnowledge(db, {
+  const semanticHits = await searchCompanyKnowledgeWithDecisions(db, {
     query: 'how long do we retain user personal information before erasure',
     limit: 2,
     decisions: {

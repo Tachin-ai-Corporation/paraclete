@@ -16,13 +16,16 @@ import { buildSemanticLoopRequest, evaluateSemanticLoop } from '../agent/gateway
 import { selectQueryMatches } from '../agent/organs/temporal-memory/core-memory-rank.mjs';
 import { rerankCoreMemory } from '../agent/organs/temporal-memory/semantic-rerank.mjs';
 import {
-  classifyCompanyKnowledgeWithDecisions,
   inferKnowledgeLayer,
   normalizeCategory,
   searchCompanyKnowledge,
   upsertCompanyPrecedent,
   upsertCompanySource,
 } from '../agent/work/company-knowledge.mjs';
+import {
+  classifyCompanyKnowledgeWithDecisions,
+  searchCompanyKnowledgeWithDecisions,
+} from '../agent/work/company-knowledge-decisions.mjs';
 import { createPolicyGate } from '../agent/services/mouth/policy-gate.mjs';
 import { brainSettings } from '../agent/services/brain/settings.mjs';
 import { gatewaySettings } from '../agent/services/gateway/settings.mjs';
@@ -149,7 +152,7 @@ async function runSuiteC1(d2, memCfg) {
 
     tok = 0;
     const t0 = Date.now();
-    const sem = await searchCompanyKnowledge(db, {
+    const sem = await searchCompanyKnowledgeWithDecisions(db, {
       query: k.query, limit: 3, decisions: wrappedD2,
       decisionsSettings: { enabled: memCfg.kbEnabled, minScore: memCfg.kbMinScore, maxCandidates: memCfg.kbMaxCandidates },
     });

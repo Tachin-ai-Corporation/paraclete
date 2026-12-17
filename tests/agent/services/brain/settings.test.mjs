@@ -6,7 +6,7 @@ import { loadContracts } from '../../../../config/contracts.mjs';
 import { EXECUTOR_DEFAULTS } from '../../../../agent/work/checkpoint-executor.mjs';
 import { VERIFY_DEFAULTS } from '../../../../agent/organs/cerebellum/verify.mjs';
 import { MEMORY_RERANK_DEFAULTS } from '../../../../agent/organs/temporal-memory/semantic-rerank.mjs';
-import { KB_RERANK_DEFAULTS } from '../../../../agent/work/company-knowledge.mjs';
+import { KB_RERANK_DEFAULTS } from '../../../../agent/work/company-knowledge-decisions.mjs';
 import { APPROVAL_DECISIONS_DEFAULTS } from '../../../../agent/services/brain/approval-replies.mjs';
 import { INTAKE_DECISIONS_DEFAULTS } from '../../../../agent/services/brain/intake-triage.mjs';
 import { DEFAULT_ARCHIVAL_CONFIG } from '../../../../agent/work/archival.mjs';

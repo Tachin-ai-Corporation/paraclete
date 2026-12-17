@@ -19,7 +19,8 @@ import {
 } from './context-maintenance.mjs';
 import { renderResources, resourceKey } from '../../work/resource-ledger.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
-import { renderKnowledgeRecallBlock, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
+import { renderKnowledgeRecallBlock } from '../../work/company-knowledge.mjs';
+import { searchCompanyKnowledgeWithDecisions } from '../../work/company-knowledge-decisions.mjs';
 import { resolveKnowledgeHub } from '../../work/company-knowledge-hub.mjs';
 import { rerankCoreMemory } from './semantic-rerank.mjs';
 
@@ -265,7 +266,7 @@ export function createMemory({
           });
           if (kbProject) kbDb = db.forProject(kbProject);
         }
-        const hits = await searchCompanyKnowledge(kbDb, {
+        const hits = await searchCompanyKnowledgeWithDecisions(kbDb, {
           query: enriched,
           limit: 5,
           now: () => now,
