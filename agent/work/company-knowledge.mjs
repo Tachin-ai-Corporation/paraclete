@@ -363,6 +363,9 @@ export async function upsertCompanySource(db, input = {}, { now = Date.now } = {
     originType: String(input.originType ?? existing?.originType ?? (input.driveId ? 'drive' : 'manual')),
     originAgent: String(input.originAgent ?? existing?.originAgent ?? ''),
     status: input.status || 'active',
+    piiFlagged: Boolean(input.piiFlagged ?? (input.status === 'quarantined_pii')),
+    duplicateFlagged: Boolean(input.duplicateFlagged ?? existing?.duplicateFlagged),
+    classificationSource: String(input.classificationSource || existing?.classificationSource || 'heuristic'),
     freshnessDays: Number(input.freshnessDays) > 0 ? Number(input.freshnessDays) : (existing?.freshnessDays || defaultFresh),
     tags: Array.isArray(input.tags) ? input.tags.map(String) : (existing?.tags || []),
     notes: Array.isArray(input.notes) ? input.notes : (existing?.notes || []),
@@ -403,7 +406,7 @@ export async function getCompanySource(db, id, { now = Date.now } = {}) {
   };
 }
 
-export async function listCompanySources(db, { category = '', kind = '', layer = '', sinceDays = 0, includeArchived = false, now = Date.now } = {}) {
+export async function listCompanySources(db, { category = '', kind = '', layer = '', sinceDays = 0, includeArchived = false, includeQuarantined = false, now = Date.now } = {}) {
   const rows = await db.query('', COLLECTIONS.companySources, [], { noOrderBy: true, limit: 350 });
   const nowMs = resolveNowMs(now);
   const normCat = category ? normalizeCategory(category) : '';
@@ -411,6 +414,7 @@ export async function listCompanySources(db, { category = '', kind = '', layer =
   const cutoffMs = Number(sinceDays) > 0 ? nowMs - Number(sinceDays) * DAY_MS : 0;
   return rows
     .filter((r) => (includeArchived || r.status !== 'archived'))
+    .filter((r) => (includeQuarantined || r.status !== 'quarantined_pii'))
     .map((r) => {
       const knowledgeLayer = normalizeLayer(r.knowledgeLayer, 'core');
       return {

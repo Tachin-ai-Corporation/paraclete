@@ -5,6 +5,13 @@
 // Chat messages only; dashboard text arrives as typed.
 
 import { parseJsonResponse } from '../../providers/json-repair.mjs';
+import { noulQuestion, readNoulScore } from '../../providers/vertex-decisions.mjs';
+
+/** Default threshold below which clean Chat messages skip the Flash preprocess transform. */
+export const PREPROCESS_GATE_DEFAULTS = Object.freeze({
+  enabled: true,
+  manglingMin: 0.35,
+});
 
 /** Text worth a repair call: long, or several lines. Short direct mentions pass straight through. */
 export function needsPreprocess(text) {
@@ -23,11 +30,43 @@ export function needsPreprocess(text) {
  * @param {Function} [options.now]         clock in milliseconds (injectable for tests)
  * @returns {(text: string) => Promise<string>} the text to classify
  */
-export function createPreprocessor({ enabled, prompt, transform, callOptions = {}, log = () => {}, now = Date.now }) {
+export function createPreprocessor({
+  enabled,
+  prompt,
+  transform,
+  callOptions = {},
+  decisions = null,
+  gateEnabled = PREPROCESS_GATE_DEFAULTS.enabled,
+  gateMin = PREPROCESS_GATE_DEFAULTS.manglingMin,
+  log = () => {},
+  now = Date.now,
+}) {
   const active = Boolean(enabled && prompt && transform);
 
   return async function preprocess(text) {
     if (!active || !needsPreprocess(text)) return text;
+    if (gateEnabled && decisions && typeof decisions.decide === 'function') {
+      try {
+        const gRes = await decisions.decide({
+          stage: 'ears_preprocess_gate',
+          input: `## Google Chat Message Text\n${String(text).slice(0, 4000)}`,
+          questions: {
+            has_markdown_mangling: noulQuestion(
+              'Does this message appear to suffer from broken/corrupted Google Chat markdown italics or mangled Drive/file identifiers caused by underscores being eaten across IDs, filenames, or paths?',
+              {
+                trueDescription: 'Contains broken formatting or suspiciously truncated/italicized underscores inside IDs, filenames, paths, or snake_case tokens.',
+                falseDescription: 'Clean prose, URLs, or normal formatting with no eaten underscores or corrupted identifiers.',
+              },
+            ),
+          },
+        });
+        const mangleScore = gRes?.ok ? readNoulScore(gRes.answers?.has_markdown_mangling) : null;
+        if (mangleScore !== null && mangleScore < gateMin) {
+          log('INFO', 'preprocess gated cleanly (no markdown mangling)', { score: mangleScore, elapsed_ms: gRes.durationMs || 0 });
+          return text;
+        }
+      } catch { /* fail open to Flash repair */ }
+    }
     const started = now();
     try {
       const raw = await transform(text, prompt, callOptions);

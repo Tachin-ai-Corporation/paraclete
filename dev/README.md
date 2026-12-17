@@ -16,6 +16,7 @@ instance.
 | `bench-cerebellum-decisions.mjs` | Runs BEFORE vs. AFTER live Vertex AI benchmark comparing `gemini-4-neon` Cerebellum verification against the `gemini-decision-2` confidence-gated cascade |
 | `bench-intake-decisions.mjs` | Runs BEFORE vs. AFTER live Vertex AI benchmark comparing regex approval replies and `gemini-4-neon` Cortex intake classification against `gemini-decision-2` approval-intent + intake-triage pre-routing |
 | `bench-phase3-decisions.mjs` | Runs BEFORE vs. AFTER live Vertex AI benchmark for Phase 3 (`gemini-decision-2` Memory/KB reranker, Knowledge Curator classifier, Gateway semantic loop guard, and Mouth outbound policy gate) |
+| `bench-wave2-decisions.mjs` | Runs BEFORE vs. AFTER live Vertex AI benchmark for Wave 2 (`gemini-decision-2` final synthesis verification, memory short-circuit/lesson gate, plan preflight & playbooks, live Drive KB PII quarantine, intake refresh, motor recovery judge, and ears preprocess gate) |
 | `release.mjs` | Cuts a release from main's head by pushing its version tag, writes a release's notes for `.github/workflows/release.yml`, and withdraws a bad release |
 | `release-check.mjs` | Checks main's head on your dev instance (deploy, status, smoke) and only then cuts it as a release, with the check in the tag's message |
 | `dev-env.mjs` | What the commands share: `.local/instance.env`, gcloud and git without a shell, SSH over IAP, Firestore as you (a request Firestore refuses with 401 is sent once more with a new token from gcloud, so a long follow outlives its token) |

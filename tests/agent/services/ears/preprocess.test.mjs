@@ -68,3 +68,24 @@ test('the prompt asks for the JSON shape the preprocessor reads', () => {
   const prompt = readFileSync(new URL('../../../../agent/services/ears/preprocess-prompt.md', import.meta.url), 'utf8');
   for (const field of ['"cleaned"', '"repairs"', '"confidence"']) assert.ok(prompt.includes(field), `prompt names ${field}`);
 });
+
+test('Decision2 gate skips Flash transform on clean multi-line messages and fails open on errors', async () => {
+  const fake = fakeTransform([JSON.stringify({ cleaned: 'repaired', repairs: ['x'], confidence: 'high' })]);
+  const skipped = createPreprocessor({
+    enabled: true,
+    prompt: 'REPAIR',
+    transform: fake.transform,
+    decisions: { async decide() { return { ok: true, durationMs: 85, answers: { has_markdown_mangling: { noul: 0.05 } } }; } },
+  });
+  assert.equal(await skipped(LONG), LONG);
+  assert.equal(fake.calls.length, 0);
+
+  const failOpen = createPreprocessor({
+    enabled: true,
+    prompt: 'REPAIR',
+    transform: fake.transform,
+    decisions: { async decide() { return { ok: false, error: 'timeout' }; } },
+  });
+  assert.equal(await failOpen(LONG), 'repaired');
+  assert.equal(fake.calls.length, 1);
+});

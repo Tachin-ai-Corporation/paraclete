@@ -16,6 +16,7 @@ import {
 import { ApprovalNotRaised, VALID_TASK_ORGANS } from '../../../work/checkpoint-executor.mjs';
 import { extractCheckpoints } from '../../../work/plan-utils.mjs';
 import { findBackReferences, formatBackReference } from '../../../work/plan-lint.mjs';
+import { runPlanPreflight, selectPlaybooksWithDecisions } from '../../../work/plan-preflight.mjs';
 import { isMemoryScoped, memoryMissionPlan } from '../../../work/memory-scope.mjs';
 import { renderResources, repairIds, seedFromProse } from '../../../work/resource-ledger.mjs';
 import { storedResultRefs } from '../../../context/tool-record.mjs';
@@ -184,8 +185,21 @@ export async function handleCheckpointPlan(ctx, deps) {
     envelope.recalled_processes = [...new Set([...(envelope.recalled_processes || []), ...explicit.map((p) => p.id)])];
   }
   if (!isMemoryScoped(envelope) && (!checkpoints || checkpoints.length === 0)) {
-    const goalText = String(decision.goal || decision.instruction || decision.reasoning || envelope.instruction || '').toLowerCase();
-    const matching = playbooks.filter((p) => p.status !== 'deprecated' && (p.intent_keywords || []).some((kw) => goalText.includes(String(kw).toLowerCase())));
+    const rawGoal = String(decision.goal || decision.instruction || decision.reasoning || envelope.instruction || '');
+    const goalText = rawGoal.toLowerCase();
+    const keywordMatched = playbooks.filter((p) => p.status !== 'deprecated' && (p.intent_keywords || []).some((kw) => goalText.includes(String(kw).toLowerCase())));
+    const semanticMatched = await selectPlaybooksWithDecisions({
+      goal: rawGoal,
+      playbooks,
+      decisions: deps.decisions || null,
+      settings: settings.planPreflightDecisions,
+      log,
+    });
+    const byId = new Map();
+    for (const p of [...keywordMatched, ...semanticMatched]) {
+      if (p?.id && !byId.has(p.id)) byId.set(p.id, p);
+    }
+    const matching = [...byId.values()];
     if (matching.length > 0) {
       log('INFO', `[checkpoint_plan] playbook match: ${matching.map((p) => p.id).join(', ')}`);
       // Recorded for the lesson the memory organ writes after the mission, merged so a playbook the
@@ -307,6 +321,36 @@ export async function handleCheckpointPlan(ctx, deps) {
       }
     } catch (e) {
       log('WARN', `plan structuring failed: ${e.message}`);
+    }
+  }
+
+  // Semantic pre-execution firewall & routing preflight (before spine pinning and execution).
+  if (!memoryMission && checkpoints && checkpoints.length > 0) {
+    const preflight = await runPlanPreflight({
+      goal: decision.goal || decision.instruction || decision.reasoning || envelope.instruction || '',
+      stakes: envelope.stakes || 'routine',
+      checkpoints,
+      decisions: deps.decisions || null,
+      settings: settings.planPreflightDecisions,
+      log,
+    });
+    if (preflight.splitBackref) {
+      log('WARN', `[TELEMETRY] plan_backref_semantic mission=${envelope.id} score=${preflight.scores?.split_backref?.toFixed?.(2) || 'n/a'}`);
+    }
+    if (preflight.unGatedRiskyTasks.length > 0) {
+      const nudged = (priorResults || []).some((r) => typeof r?.result === 'string' && r.result.includes('[IRREVERSIBILITY WARNING]'));
+      if (!nudged) {
+        const names = preflight.unGatedRiskyTasks.map((t) => `T${t.index} (CP${t.cp}.${t.task}: ${t.text})`).join('; ');
+        log('WARN', `[plan-preflight] flagged ${preflight.unGatedRiskyTasks.length} un-gated risky task(s) on ${envelope.id}`);
+        return {
+          continue: true,
+          priorResultsAppend: [{
+            agent: 'system',
+            result: `[IRREVERSIBILITY WARNING] Independent plan preflight flagged un-gated external/destructive action(s): ${names}. Insert an "approval_gate" step immediately before external sending, external sharing, data deletion, or production deployment — or confirm explicit prior authorization.`,
+          }],
+        };
+      }
+      log('WARN', '[plan-preflight] irreversibility warning already issued; proceeding with plan as written');
     }
   }
 

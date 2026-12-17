@@ -10,7 +10,7 @@ import { syncAllRegisteredDriveSources, syncDriveTarget } from '../../work/compa
  * Resolves the target Knowledge Firestore client and syncs one Drive target or all registered
  * Drive sources.
  */
-export async function runKbSync({ drive, db, params = {}, now = () => new Date(), actor = 'admin' }) {
+export async function runKbSync({ drive, db, params = {}, decisions = null, log = () => {}, now = () => new Date(), actor = 'admin' }) {
   const settingsDoc = await db.read(`${COLLECTIONS.config}/settings`).catch(() => null);
   const targetProject = resolveKnowledgeProjectId(settingsDoc, db.projectId || null);
   const kbDb = targetProject && typeof db.forProject === 'function' ? db.forProject(targetProject) : db;
@@ -28,6 +28,8 @@ export async function runKbSync({ drive, db, params = {}, now = () => new Date()
       importQa: params.qa_sheet === true,
       actor,
       force,
+      decisions,
+      log,
       now: clockMs,
     });
   } else if (params?.source_id) {
@@ -44,6 +46,8 @@ export async function runKbSync({ drive, db, params = {}, now = () => new Date()
       importQa: params.qa_sheet === true || src.syncMode === 'qa_sheet',
       actor,
       force,
+      decisions,
+      log,
       now: clockMs,
     });
   } else {
@@ -52,6 +56,8 @@ export async function runKbSync({ drive, db, params = {}, now = () => new Date()
       kbDb,
       actor,
       force,
+      decisions,
+      log,
       now: clockMs,
     });
   }

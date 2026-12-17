@@ -276,6 +276,7 @@ export function buildBrain(runtime, deps = {}) {
     missionDir,
     summarizeForDelivery: notifier.summarizeForDelivery,
     addressFromMeta: addressOf,
+    decisions: vertexDecisions,
     settings: settings.executor,
     logger: log,
     clock,
@@ -320,7 +321,7 @@ export function buildBrain(runtime, deps = {}) {
   const missionContext = createMissionContext({ store, vertexText, settings, missionDir, log });
   const runner = createEnvelopeRunner({
     store, gateway, callAgent, enforceSchema, executor, completion, memory, memoryFiles, missionContext,
-    projects, processes, artifacts, responsibilities, writeStatusUpdate: notifier.writeStatusUpdate,
+    projects, processes, artifacts, responsibilities, decisions: vertexDecisions, writeStatusUpdate: notifier.writeStatusUpdate,
     addressFor, capabilityMap: () => capMap, refreshCapabilities, planSkill, settings, log, clock,
   });
   const handlers = createIntakeHandlers({

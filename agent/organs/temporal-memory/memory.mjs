@@ -22,7 +22,7 @@ import { isMemoryScoped } from '../../work/memory-scope.mjs';
 import { renderKnowledgeRecallBlock } from '../../work/company-knowledge.mjs';
 import { searchCompanyKnowledgeWithDecisions } from '../../work/company-knowledge-decisions.mjs';
 import { resolveKnowledgeHub } from '../../work/company-knowledge-hub.mjs';
-import { rerankCoreMemory } from './semantic-rerank.mjs';
+import { rerankCoreMemory, rerankWorkHistory, shouldSkipRecallSynthesis, evaluateLessonWorthiness } from './semantic-rerank.mjs';
 
 /** The markers around the candidates recall hands the memory organ; its prompt and skill name them. */
 export const PRELOADED_START = '--- PRE-LOADED MEMORY DATA ---';
@@ -224,28 +224,46 @@ export function createMemory({
         .filter((e) => !seen.has(e.id)).slice(0, 8);
       if (recent.length) blocks.push(`## Core Memory (recent 30d)\n${renderCoreMemory(recent)}`);
 
-      let digestHits = 0;
+      let digestText = '';
+      let rawDigestCount = 0;
       try {
         const digest = await recentWorkDigest({ firestoreQuery, sinceDays: 7, limit: 50, now });
         if (digest) {
-          blocks.push(digest);
-          digestHits = (digest.match(/^- /gm) || []).length;
+          digestText = digest;
+          rawDigestCount = (digest.match(/^- /gm) || []).length;
         }
       } catch (e) {
         log('WARN', `recall: the recent work digest failed: ${e.message}`);
       }
 
       const sinceDays = scope === 'deep' ? 180 : 30;
-      let workHits = 0;
+      let rawWorkHits = [];
       if (cues.length > 0) {
         try {
-          const hits = await searchWork({ firestoreQuery, cues, sinceDays, limit: scope === 'deep' ? 12 : 6, now });
-          workHits = hits.length;
-          if (hits.length) blocks.push(`## Episodic Work History (${sinceDays}d, ${hits.length} hits)\n${renderHits(hits)}`);
+          rawWorkHits = await searchWork({ firestoreQuery, cues, sinceDays, limit: scope === 'deep' ? 12 : 6, now });
         } catch (e) {
           log('WARN', `recall: the work search failed: ${e.message}`);
         }
       }
+
+      const workReranked = await rerankWorkHistory({
+        query: enriched,
+        workHits: rawWorkHits,
+        digestText,
+        workingMemory: wm,
+        decisions,
+        settings: {
+          enabled: recallDecisions?.enabled,
+          minScore: recallDecisions?.minScore,
+          shortcircuitEnabled: recallDecisions?.shortcircuitEnabled,
+          deepHistoryMax: recallDecisions?.deepHistoryMax,
+        },
+        log,
+      });
+      const digestHits = workReranked.usedDecisions ? workReranked.digestCount : rawDigestCount;
+      if (workReranked.digestText) blocks.push(workReranked.digestText);
+      const workHits = workReranked.relevantWork.length;
+      if (workHits > 0) blocks.push(`## Episodic Work History (${sinceDays}d, ${workHits} hits)\n${renderHits(workReranked.relevantWork)}`);
 
       let kbHits = 0;
       try {
@@ -301,6 +319,27 @@ export function createMemory({
       if (known) blocks.unshift(known);
 
       log('INFO', `[TELEMETRY] recall_layers scope=${scope} cues=${cues.length} core=${matched.length + recent.length} digestHits=${digestHits} workHits=${workHits} resourceHits=${Object.keys(ledger).length} kbHits=${kbHits}`);
+
+      const shortCircuit = scope !== 'deep'
+        ? shouldSkipRecallSynthesis({
+          matchedCoreCount: matched.length,
+          kbCount: kbHits,
+          workCount: workHits,
+          digestCount: digestHits,
+          resourceCount: Object.keys(ledger).length,
+          workingMemoryRelevant: workReranked.workingMemoryRelevant,
+          deepHistoryScore: workReranked.deepHistoryScore,
+          usedDecisions: Boolean(reranked.usedDecisions || workReranked.usedDecisions),
+          settings: {
+            shortcircuitEnabled: recallDecisions?.shortcircuitEnabled,
+            deepHistoryMax: recallDecisions?.deepHistoryMax,
+          },
+        })
+        : { skip: false, reason: 'deep-scope' };
+      if (shortCircuit.skip) {
+        log('INFO', `[recall-shortcircuit] skipped temporal-memory synthesis (${shortCircuit.reason}, deepHistory=${(workReranked.deepHistoryScore ?? 0).toFixed(2)})`);
+        return {};
+      }
 
       let candidates = blocks.join('\n\n');
       if (candidates.length > CANDIDATE_BUDGET_CHARS) candidates = `${candidates.substring(0, CANDIDATE_BUDGET_CHARS)}\n[...trimmed to budget]`;
@@ -410,12 +449,26 @@ export function createMemory({
       const plan = shouldMaintainContext(mission, { enabled: true });
       const project = plan.run ? getProject(plan.projectId) : null;
       if (project) {
-        const r = await callAgent('temporal-memory', {
-          instruction: buildMaintenancePrompt(mission, project),
-          accept_criteria: 'Return exactly one JSON object {"lesson":"<durable lesson, or empty string if nothing durable was learned>"}.',
+        const projGate = await evaluateLessonWorthiness({
+          scope: 'project',
+          targetName: project.name || project.id || plan.projectId,
+          existingContext: project.context ? JSON.stringify(project.context) : '',
+          goal: mission?.title || mission?.instruction || '',
+          outcome: mission?.output || '',
+          decisions,
+          settings: { enabled: recallDecisions?.lessonGateEnabled, minScore: recallDecisions?.lessonGateMin },
+          log,
         });
-        const { lesson } = r?.success ? parseMaintenanceResponse(toStr(r.output)) : { lesson: '' };
-        if (lesson) files.append(lessonLine({ scope: 'project', id: plan.projectId, lesson, date: today() }), `project lesson (${plan.projectId}, from ${mission.id})`);
+        if (!projGate.worthy) {
+          log('INFO', `[lesson-gate] skipped project lesson Flash call (${plan.projectId}, ${projGate.reason})`);
+        } else {
+          const r = await callAgent('temporal-memory', {
+            instruction: buildMaintenancePrompt(mission, project),
+            accept_criteria: 'Return exactly one JSON object {"lesson":"<durable lesson, or empty string if nothing durable was learned>"}.',
+          });
+          const { lesson } = r?.success ? parseMaintenanceResponse(toStr(r.output)) : { lesson: '' };
+          if (lesson) files.append(lessonLine({ scope: 'project', id: plan.projectId, lesson, date: today() }), `project lesson (${plan.projectId}, from ${mission.id})`);
+        }
       }
     } catch (e) {
       log('WARN', `project lesson failed (not fatal): ${e.message}`);
@@ -427,6 +480,20 @@ export function createMemory({
       for (const pid of plan.processIds) {
         const proc = processes.getProcess(pid);
         if (!proc || proc.status === 'deprecated') continue;
+        const procGate = await evaluateLessonWorthiness({
+          scope: 'playbook',
+          targetName: proc.name || proc.id || pid,
+          existingContext: proc.narrative || '',
+          goal: mission?.title || mission?.instruction || '',
+          outcome: mission?.output || '',
+          decisions,
+          settings: { enabled: recallDecisions?.lessonGateEnabled, minScore: recallDecisions?.lessonGateMin },
+          log,
+        });
+        if (!procGate.worthy) {
+          log('INFO', `[lesson-gate] skipped playbook lesson Flash call (${pid}, ${procGate.reason})`);
+          continue;
+        }
         const r = await callAgent('temporal-memory', {
           instruction: buildProcessMaintenancePrompt(proc, mission),
           accept_criteria: 'Return exactly one JSON object {"lesson":"<durable lesson, or empty string if the run revealed nothing new>"}.',
