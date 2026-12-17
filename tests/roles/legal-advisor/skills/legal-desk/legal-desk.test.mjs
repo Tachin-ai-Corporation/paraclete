@@ -155,4 +155,70 @@ describe('legal-desk skill CLIs', () => {
     assert.equal(JSON.parse(preRes.out).ok, true);
     assert.equal(JSON.parse(preRes.out).createdSheet.sharedWithDomain.domain, 'example.com');
   });
+
+  test('legal-triage, legal-matters create, and legal-note support file inputs, briefs, tags, and dollar safety', async () => {
+    const calls = [];
+    const client = makeFakeClient(calls);
+    const files = new Map([
+      ['summary.txt', 'Vendor bridge amendment requires a $225,000 installment 30 days after execution.\n'],
+      ['brief.md', '### Bottom Line\nSecond installment of $225,000 is triggered 30 days after signing.\n'],
+      ['body.md', 'Proactive review of signed amendments in Shared Drive.\n'],
+      ['note.md', '### Counsel Note\nVerified $225,000 figure against Exhibit A.\n'],
+    ]);
+    const readFile = (p) => {
+      if (!files.has(p)) throw new Error(`missing ${p}`);
+      return files.get(p);
+    };
+
+    const createRes = await run(legalMatters, [
+      'create',
+      '--title', 'Vendor Bridge Amendment Installment Review',
+      '--matter-type', 'msa',
+      '--priority', 'high',
+      '--summary-file', 'summary.txt',
+      '--body-file', 'body.md',
+      '--tags', 'msa,renewal',
+      '--drive-docs', 'doc_a_1234567890,doc_b_1234567890',
+      '--channel', 'proactive',
+      '--json',
+    ], { client, readFile });
+    assert.equal(createRes.code, 0);
+    assert.equal(calls[0].method, 'createMatter');
+    assert.equal(calls[0].arg.summary, 'Vendor bridge amendment requires a $225,000 installment 30 days after execution.');
+    assert.equal(calls[0].arg.body, 'Proactive review of signed amendments in Shared Drive.');
+    assert.deepEqual(calls[0].arg.tags, ['msa', 'renewal']);
+    assert.deepEqual(calls[0].arg.driveDocIds, ['doc_a_1234567890', 'doc_b_1234567890']);
+    assert.equal(calls[0].arg.intakeChannel, 'proactive');
+
+    const triageRes = await run(legalTriage, [
+      'mat_2',
+      '--matter-type', 'msa',
+      '--priority', 'high',
+      '--risk', 'medium',
+      '--summary-file', 'summary.txt',
+      '--brief-file', 'brief.md',
+      '--tags', 'MSA, Renewal ',
+      '--json',
+    ], { client, readFile });
+    assert.equal(triageRes.code, 0);
+    assert.equal(calls[1].method, 'recordTriage');
+    assert.equal(calls[1].arg.b.summary, 'Vendor bridge amendment requires a $225,000 installment 30 days after execution.');
+    assert.equal(calls[1].arg.b.executiveSummary, '### Bottom Line\nSecond installment of $225,000 is triggered 30 days after signing.');
+    assert.deepEqual(calls[1].arg.b.tags, ['msa', 'renewal']);
+
+    const badSummary = await run(legalTriage, [
+      'mat_2', '--matter-type', 'msa', '--summary', 'inline', '--summary-file', 'summary.txt',
+    ], { client, readFile });
+    assert.equal(badSummary.code, 2);
+
+    const badBrief = await run(legalTriage, [
+      'mat_2', '--matter-type', 'msa', '--summary', 'inline', '--brief', 'inline', '--brief-file', 'brief.md',
+    ], { client, readFile });
+    assert.equal(badBrief.code, 2);
+
+    const noteRes = await run(legalNote, ['mat_2', '--file', 'note.md', '--json'], { client, readFile });
+    assert.equal(noteRes.code, 0);
+    assert.equal(calls[2].method, 'addNote');
+    assert.equal(calls[2].arg.b.body, '### Counsel Note\nVerified $225,000 figure against Exhibit A.');
+  });
 });
