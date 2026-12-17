@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { createServiceRuntime, effectiveServiceModels, readAdminSettings } from '../service-runtime.mjs';
 import { initChannel } from '../../providers/channel.mjs';
 import { createVertexText } from '../../providers/vertex-text.mjs';
+import { createVertexDecisions } from '../../providers/vertex-decisions.mjs';
 import { createDwdTokenSource } from '../../auth/dwd-token.mjs';
 import { CHAT_SEND } from '../../auth/workspace-scopes.mjs';
 import { appendTurn } from '../../context/thread-ledger.mjs';
@@ -22,6 +23,7 @@ import { createOutbound } from './outbound.mjs';
 import { createVoice } from './voice.mjs';
 import { voicingTail } from './voicing-context.mjs';
 import { createDelivery } from './delivery.mjs';
+import { createPolicyGate } from './policy-gate.mjs';
 import { createStatusUpdates, parseStatusPrompts } from './status-updates.mjs';
 
 /**
@@ -86,6 +88,15 @@ export function createMouth(runtime, deps = {}) {
   const statusPrompts = parseStatusPrompts(deps.statusPrompts ?? readPrompt(STATUS_PROMPTS, 'status-prompts.md'));
 
   const serviceModels = effectiveServiceModels(contracts, deps.adminSettings).models;
+  const vertexDecisions = deps.vertexDecisions !== undefined ? deps.vertexDecisions : createVertexDecisions({
+    projectId: instance.project,
+    location: contracts.vertex.location,
+    model: contracts.vertex.decisions_model,
+    timeoutMs: contracts.vertex.decisions_timeout_ms,
+    logger: (level, message) => log(level, message),
+    getAccessToken: runtime.getAccessToken,
+    fetch: runtime.fetch,
+  });
   const vertexText = deps.vertexText || createVertexText({
     projectId: instance.project,
     location: contracts.utility.location,
@@ -124,6 +135,11 @@ export function createMouth(runtime, deps = {}) {
     voice: createVoice({ transform, prompt: voicePrompt, agentName: instance.agent_name, enabled: llmEnabled, callOptions, log }),
     voicingTail: ({ address, envelope }) => voicingTail({ db, address, envelope, config: contracts.conversation, log }),
     appendTurn: (turn) => appendTurn({ db, config: contracts.conversation, log, source: 'delivery', ...turn }),
+    policyGate: createPolicyGate({
+      decisions: vertexDecisions,
+      settings: { enabled: cfg.policy_gate_enabled, blockMin: cfg.policy_gate_block_min },
+      log,
+    }),
     retry: contracts.delivery,
     log,
     now,

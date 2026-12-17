@@ -1,11 +1,10 @@
 // agent/services/brain/approval-replies.mjs: a person's "approve" or "reject" in chat, recognized
-// deterministically before any model classifies the message, so an approval never becomes a new
-// mission. The reply resolves the pending approvals of its own conversation (one when there is one, a
-// numbered choice or "approve all" when there are several, a question back when it is unclear), the
-// resolution patches only the fields approvalResolution() returns (rewriting the whole document would
-// drop `_processed` and the poller would never see it), the person gets a receipt, and the approvals
-// poller resumes or fails the paused missions at once. The brain is the only resolver of chat replies;
-// the dashboard resolves its own buttons. Called by intake.mjs.
+// before any model classifies the message, so an approval never becomes a new mission. Bare commands
+// ("approve", "lgtm", "reject") resolve immediately via pattern match when pending gates exist;
+// natural-language replies are evaluated by Decision2 (falling back to pattern match if unavailable)
+// so conditionals ("yes, but change X") or unrelated uses of "yes"/"no" never mis-fire gates. The
+// reply resolves only the pending approvals of its own conversation, patches only approvalResolution()
+// fields, sends a receipt, and resumes or fails the paused missions at once. Called by intake.mjs.
 //
 // Who may approve. The dashboard's users list is the authority, in Chat as in the dashboard. A
 // dashboard message comes from a dashboard user by construction (IAP and the users record). Anyone in
@@ -21,6 +20,7 @@
 import { isDashboardUser } from '../../storage/dashboard-users.mjs';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { firestoreEncode, StoreConflict } from '../../storage/firestore.mjs';
+import { choiceQuestion, noulQuestion, readChoiceAnswer, readNoulScore } from '../../providers/vertex-decisions.mjs';
 import { approvalResolution, scopeApprovalsToConversation } from '../../work/approvals.mjs';
 import { toStr } from '../../providers/to-str.mjs';
 import { addressMeta } from './envelope-store.mjs';
@@ -28,7 +28,18 @@ import { addressMeta } from './envelope-store.mjs';
 export const APPROVE_PATTERN = /^(approve|approved|lgtm|go ahead|proceed|yes|ship it|better|land it)\b/i;
 export const REJECT_PATTERN = /^(reject|rejected|deny|denied|no(?:\s|$)|stop|needs?\s*changes?|worse|revert|not yet)\b/i;
 
-/** The roles a dashboard user record holds (dashboard/lib/server/users.mjs); a record with any other is no user. */
+export const BARE_APPROVE_PATTERN = /^(?:approve|approved|lgtm)(?:\s+(?:all|\d+(?:\s*(?:,|and)\s*\d+)*))?[.!]?$/i;
+export const BARE_REJECT_PATTERN = /^(?:reject|rejected|deny|denied)(?:\s+\d+(?:\s*(?:,|and)\s*\d+)*)?[.!]?$/i;
+
+/** Default confidence thresholds for Decision2 approval-intent evaluation. */
+export const APPROVAL_DECISIONS_DEFAULTS = Object.freeze({
+  enabled: true,
+  approveMin: 0.9,
+  rejectMin: 0.85,
+  conflictMax: 0.1,
+});
+
+const MAX_APPROVAL_TARGETS = 20;
 
 /** What a Chat sender who is not a known dashboard user hears instead of a receipt. */
 export const NOT_AUTHORIZED_REPLY = 'I can only take an approval in Chat from someone I know uses my dashboard, '
@@ -66,23 +77,201 @@ export function dashboardScopedApprovals(pending, address) {
 }
 
 /**
- * Reads an approval reply out of a message: the person's own line (after any "User:" framing),
- * whether it approves or rejects, the numbers it names, and whether it approves all.
+ * Extracts the person's own message line (after any "User:" framing from chat preprocessors).
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function extractUserLine(text) {
+  const lines = String(text || '').trim().split('\n');
+  const line = lines.find((l) => l.startsWith('User: ')) || lines[lines.length - 1] || '';
+  return line.replace(/^User:\s*/, '').trim();
+}
+
+/** Extracts 1-based integer targets mentioned in `userText`. */
+function extractNumbers(userText, max = Infinity) {
+  return (String(userText || '').match(/\b\d+\b/g) || [])
+    .map((n) => parseInt(n, 10))
+    .filter((n) => n >= 1 && n <= max);
+}
+
+/**
+ * Reads an approval reply out of a message using deterministic regex rules: the person's own line
+ * (after any "User:" framing), whether it approves or rejects, the numbers it names, and whether it
+ * approves all.
  *
  * @param {string} text
  * @returns {{decision: 'approved'|'rejected', userText: string, numbers: number[], all: boolean}|null}
  */
 export function parseApprovalReply(text) {
-  const lines = String(text || '').trim().split('\n');
-  const line = lines.find((l) => l.startsWith('User: ')) || lines[lines.length - 1] || '';
-  const userText = line.replace(/^User:\s*/, '').trim();
+  const userText = extractUserLine(text);
   let decision = null;
   if (APPROVE_PATTERN.test(userText)) decision = 'approved';
   else if (REJECT_PATTERN.test(userText)) decision = 'rejected';
   if (!decision) return null;
   const after = userText.match(/(?:approve|reject)\s+(.+)/i);
-  const numbers = after ? (after[1].match(/\b\d+\b/g) || []).map((n) => parseInt(n, 10)) : [];
+  const numbers = after ? extractNumbers(after[1]) : [];
   return { decision, userText, numbers, all: /^approve\s+all\b/i.test(userText) };
+}
+
+/**
+ * Parses strict bare approval/rejection commands ("approve", "lgtm", "approve 2 and 3", "approve all",
+ * "reject") without calling Decision2. Never matches conversational replies such as "yes, but..." or
+ * "no worries, proceed".
+ *
+ * @param {string} text
+ * @returns {{decision: 'approved'|'rejected', userText: string, numbers: number[], all: boolean}|null}
+ */
+export function parseBareApprovalCommand(text) {
+  const userText = extractUserLine(text);
+  let decision = null;
+  if (BARE_APPROVE_PATTERN.test(userText)) decision = 'approved';
+  else if (BARE_REJECT_PATTERN.test(userText)) decision = 'rejected';
+  if (!decision) return null;
+  return {
+    decision,
+    userText,
+    numbers: extractNumbers(userText),
+    all: decision === 'approved' && /\ball\b/i.test(userText),
+  };
+}
+
+/**
+ * Builds the Vertex AI Decisions request payload to classify natural-language approval intent and
+ * target selection against the conversation's pending approval gates.
+ *
+ * @param {object} p
+ * @param {string}   p.userText
+ * @param {object[]} p.pending
+ * @returns {{input: string, questions: Record<string, object>}}
+ */
+export function buildApprovalDecisionRequest({ userText, pending = [] }) {
+  const items = pending.slice(0, MAX_APPROVAL_TARGETS);
+  const pendingLines = items.map((a, i) => {
+    const title = toStr(a.title || a.envelopeId || 'Untitled approval').trim();
+    const desc = toStr(a.description).replace(/\s+/g, ' ').trim().substring(0, 160);
+    return `${i + 1}. ${title}${desc ? ` — ${desc}` : ''}`;
+  });
+  const input = [
+    '## Pending Approval Gates',
+    ...pendingLines,
+    '',
+    `## User Reply\n${toStr(userText)}`,
+  ].join('\n');
+
+  const questions = {
+    intent: choiceQuestion(
+      'Classify the user reply toward the pending approval gate(s).',
+      {
+        approve: 'Clear, unambiguous, unconditional authorization to proceed now with no requested edits, conditions, caveats, or requests to wait or check first.',
+        reject: 'Refusal, denial, cancellation, request to hold off or pause, or request for edits or revisions before proceeding.',
+        conditional_or_question: 'Asking a question, expressing hesitation, hedging, or approving only conditionally (e.g. "yes, but change X first", "proceed only if Y", "let me check first").',
+        unrelated: 'Unrelated to deciding the pending approval(s): a new request, greeting, social acknowledgement, or separate topic.',
+      },
+    ),
+    unconditional_approve: noulQuestion(
+      'Does the user give clear, unconditional authorization to execute the pending approval right now with no conditions, edits, or waiting?',
+      {
+        trueDescription: 'Direct, unconditional approval or authorization to proceed immediately.',
+        falseDescription: 'Rejection, pause, edit request, condition ("yes, but..."), question, hesitation, or unrelated message.',
+      },
+    ),
+    clear_reject: noulQuestion(
+      'Does the user decline, stop, hold off, cancel, or ask not to proceed as currently proposed?',
+      {
+        trueDescription: 'Explicit refusal, rejection, pause, hold-off, or request to stop/revise instead of proceeding.',
+        falseDescription: 'Approval, conditional approval, mere question, polite acknowledgement ("no problem, go ahead"), or unrelated topic.',
+      },
+    ),
+    has_separate_request: noulQuestion(
+      'Does this message introduce a separate new task, unrelated request, condition, or side question beyond solely deciding the pending gate(s)?',
+      {
+        trueDescription: 'Introduces another task or question ("Yes, also pull...", "Yes, but change...", "Did you check...") so consuming it solely as an approval would lose that request.',
+        falseDescription: 'Solely authorizes or rejects the listed pending gate(s) (with optional brief politeness or clarifying reference to the gate itself).',
+      },
+    ),
+  };
+
+  if (pending.length > 1) {
+    questions.approve_all = noulQuestion(
+      'Does the user explicitly approve ALL of the listed pending approvals at once?',
+      {
+        trueDescription: 'Explicitly authorizes all pending items (e.g. "approve all", "ship all of them", "go ahead with both").',
+        falseDescription: 'Approves only a specific item, rejects, asks a question, or is ambiguous about which item(s).',
+      },
+    );
+    const targetCriteria = {
+      none_or_ambiguous: 'Does not clearly identify one specific pending item, asks for all items, or is unrelated.',
+    };
+    items.forEach((a, idx) => {
+      const title = toStr(a.title || a.envelopeId || `Item ${idx + 1}`).substring(0, 120);
+      targetCriteria[String(idx + 1)] = `Approval #${idx + 1}: ${title}`;
+    });
+    questions.target = choiceQuestion(
+      'Which specific pending approval number does the user reply identify, if exactly one?',
+      targetCriteria,
+    );
+  }
+
+  return { input, questions };
+}
+
+/**
+ * Evaluates Decision2 answers into a parsed approval/rejection decision or `null` when the reply is
+ * conditional, a question, unrelated, or uncertain.
+ *
+ * @param {object} answers
+ * @param {object} o
+ * @param {string}   o.userText
+ * @param {object[]} o.pending
+ * @param {object}   [o.settings]
+ * @returns {{decision: 'approved'|'rejected', userText: string, numbers: number[], all: boolean, scores: object}|null}
+ */
+export function evaluateApprovalDecision(answers, { userText, pending = [], settings = {} } = {}) {
+  if (!answers || typeof answers !== 'object') return null;
+  const cfg = { ...APPROVAL_DECISIONS_DEFAULTS, ...(settings || {}) };
+  const intent = readChoiceAnswer(answers.intent);
+  const intentProb = intent.choice ? (intent.probabilities[intent.choice] ?? intent.confidence ?? 0) : 0;
+  const uncondScore = readNoulScore(answers.unconditional_approve) ?? 0;
+  const rejectScore = readNoulScore(answers.clear_reject) ?? 0;
+  const separateReqScore = readNoulScore(answers.has_separate_request) ?? 0;
+  const approveAllScore = readNoulScore(answers.approve_all) ?? 0;
+  const scores = { intentChoice: intent.choice, intentProb, uncondScore, rejectScore, separateReqScore, approveAllScore };
+
+  let decision = null;
+  if (
+    intent.choice === 'approve'
+    && intentProb >= cfg.approveMin
+    && uncondScore >= cfg.approveMin
+    && rejectScore <= cfg.conflictMax
+    && separateReqScore <= cfg.conflictMax
+  ) {
+    decision = 'approved';
+  } else if (
+    intent.choice === 'reject'
+    && intentProb >= cfg.rejectMin
+    && rejectScore >= cfg.rejectMin
+    && uncondScore <= cfg.conflictMax
+  ) {
+    decision = 'rejected';
+  }
+  if (!decision) return null;
+
+  let numbers = extractNumbers(userText, pending.length);
+  if (pending.length > 1 && numbers.length === 0) {
+    const target = readChoiceAnswer(answers.target);
+    const targetNum = target.choice && /^\d+$/.test(target.choice) ? parseInt(target.choice, 10) : null;
+    const targetProb = target.choice ? (target.probabilities[target.choice] ?? target.confidence ?? 0) : 0;
+    if (targetNum && targetNum >= 1 && targetNum <= pending.length && targetProb >= 0.85) {
+      numbers = [targetNum];
+    }
+  }
+  const all = Boolean(
+    pending.length > 1
+    && decision === 'approved'
+    && (approveAllScore >= cfg.approveMin || /^approve\s+all\b/i.test(userText)),
+  );
+  return { decision, userText, numbers, all, scores };
 }
 
 /**
@@ -112,10 +301,15 @@ export function listApprovals(pending) {
  * @param {object}   deps.store         envelope-store.mjs
  * @param {object}   deps.approvals     the approvals poller (agent/work/approvals.mjs): checkPending()
  * @param {Function} deps.addressFor    (envelope or intake-shaped { source_meta, source_channel }) => Address
+ * @param {object}   [deps.decisions]   optional client from vertex-decisions.mjs for natural-language replies
+ * @param {object}   [deps.settings]    approval_decisions settings from brainSettings()
  * @param {Function} [deps.log]
  * @returns {{handle: Function}}
  */
-export function createApprovalReplies({ db, store, approvals, addressFor, log = () => {} }) {
+export function createApprovalReplies({ db, store, approvals, addressFor, decisions = null, settings = {}, log = () => {} }) {
+  const cfg = { ...APPROVAL_DECISIONS_DEFAULTS, ...(settings || {}) };
+  const useDecisions = Boolean(decisions && typeof decisions.decide === 'function' && cfg.enabled);
+
   /**
    * Pending approvals whose mission is still paused at its gate, oldest first, each with `_address`:
    * where its mission came from (null when the mission could not be read).
@@ -134,6 +328,13 @@ export function createApprovalReplies({ db, store, approvals, addressFor, log = 
       live.push({ ...a, _address: address && typeof address === 'object' ? address : null });
     }
     return live.sort((x, y) => String(x.requestedAt || '').localeCompare(String(y.requestedAt || '')));
+  }
+
+  async function scopedPending(intake) {
+    const live = await livePending();
+    return intake.source === 'gchat'
+      ? chatScopedApprovals(live, intake.source_meta?.address)
+      : dashboardScopedApprovals(live, intake.source_meta?.address);
   }
 
   /**
@@ -187,19 +388,45 @@ export function createApprovalReplies({ db, store, approvals, addressFor, log = 
    *   ordinary message)
    */
   async function handle(intake) {
-    const parsed = parseApprovalReply(intake.source_meta?.raw_text || intake.text);
-    if (!parsed) return null;
+    const rawText = intake.source_meta?.raw_text || intake.text;
     let pending;
-    try {
-      const live = await livePending();
-      pending = intake.source === 'gchat'
-        ? chatScopedApprovals(live, intake.source_meta?.address)
-        : dashboardScopedApprovals(live, intake.source_meta?.address);
-    } catch (e) {
-      log('WARN', `approval reply check could not read the approvals (${e.message}); classifying the message instead`);
-      return null;
+    let parsed;
+    if (useDecisions) {
+      try {
+        pending = await scopedPending(intake);
+      } catch (e) {
+        log('WARN', `approval reply check could not read the approvals (${e.message}); classifying the message instead`);
+        return null;
+      }
+      if (pending.length === 0) return null;
+      parsed = parseBareApprovalCommand(rawText);
+      if (!parsed) {
+        const userText = extractUserLine(rawText);
+        if (!userText) return null;
+        const req = buildApprovalDecisionRequest({ userText, pending });
+        const res = await decisions.decide({ stage: 'approval_reply', input: req.input, questions: req.questions });
+        if (res?.ok) {
+          parsed = evaluateApprovalDecision(res.answers, { userText, pending, settings: cfg });
+          log('INFO', `[approval-reply] Decision2 ${parsed ? parsed.decision : 'not-approval'} (${res.durationMs || 0}ms)`);
+          if (!parsed) return null;
+        } else {
+          log('WARN', `[approval-reply] Decision2 unavailable (${res?.error || 'unknown'}); falling back to pattern match`);
+          parsed = parseApprovalReply(rawText);
+          if (!parsed) return null;
+        }
+      }
+    } else {
+      parsed = parseApprovalReply(rawText);
+      if (!parsed) return null;
+      try {
+        pending = await scopedPending(intake);
+      } catch (e) {
+        log('WARN', `approval reply check could not read the approvals (${e.message}); classifying the message instead`);
+        return null;
+      }
+      if (pending.length === 0) return null;
     }
-    if (pending.length === 0) return null;
+
     log('INFO', `approval reply: "${parsed.userText.substring(0, 60)}" ${parsed.decision}, ${pending.length} pending in this conversation`);
 
     const resolvedBy = await approverOf(intake);

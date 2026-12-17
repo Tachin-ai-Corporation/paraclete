@@ -763,3 +763,53 @@ describe('thinkingLevel and thoughtsTokenCount accounting', () => {
     assert.equal(out.usage.total_tokens, 200 + 32 + 80);
   });
 });
+
+describe('mid-turn Decision2 semantic loop guard', () => {
+  it('nudges at step 4 and terminates on sustained stall at step 8 with synthesis, while leaving toolless turns untouched', async () => {
+    let d2Calls = 0;
+    const decisions = {
+      async decide() {
+        d2Calls += 1;
+        return {
+          ok: true, durationMs: 100,
+          answers: {
+            making_forward_progress: { noul: 0.04 },
+            repeating_failed_strategy: { noul: 0.97 },
+            has_sufficient_evidence: { noul: 0.05 },
+            drifted_off_task: { noul: 0.02 },
+          },
+        };
+      },
+    };
+    const google = fakeGoogle([
+      geminiCalls([{ name: 'lookup', args: { key: 'a1' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a2' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a3' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a4' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a5' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a6' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a7' } }]),
+      geminiCalls([{ name: 'lookup', args: { key: 'a8' } }]),
+      geminiText('Stopped after semantic loop guard synthesis.'),
+    ]);
+    const out = await runTurn({
+      ...base,
+      clients: { google },
+      model: GEMINI,
+      messages: ask,
+      tools: { lookup: lookupTool() },
+      limits: { maxSteps: 12 },
+      decisions,
+    });
+    assert.equal(d2Calls, 2);
+    assert.equal(out.toolCalls.length, 8);
+    assert.match(google.requests[4].contents.at(-1).parts[0].text, /\[SEMANTIC LOOP WARNING\]/);
+    assert.match(out.text, /^Stopped after semantic loop guard synthesis\./);
+    assert.match(out.text, /\[TOOL EXECUTION LOG\]/);
+
+    // Toolless turn never calls semantic loop guard.
+    const toolless = fakeGoogle([geminiText('plain answer')]);
+    await runTurn({ ...base, clients: { google: toolless }, model: GEMINI, messages: ask, decisions });
+    assert.equal(d2Calls, 2);
+  });
+});

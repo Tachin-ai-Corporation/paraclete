@@ -20,6 +20,7 @@
 import { buildToolLog, recordPolicy, DEFAULT_RECORD_POLICY, TERMINAL_TOOLS, quoteToolLogMarkers } from '../context/tool-record.mjs';
 import { parseModel, clientFor, PROVIDERS } from './model-clients.mjs';
 import { LoopGuard, DEFAULT_LOOP_GUARD } from './loop-guard.mjs';
+import { createSemanticLoopGuard, DEFAULT_SEMANTIC_GUARD } from './semantic-loop-guard.mjs';
 import { retainImages, isTranscriptImage } from './images.mjs';
 import { createGoogleStepper } from './google-step.mjs';
 import { createAnthropicStepper } from './anthropic-step.mjs';
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   }),
   toolRecord: DEFAULT_RECORD_POLICY,
   loopGuard: Object.freeze({ ...DEFAULT_LOOP_GUARD, synthesize: true }),
+  semanticGuard: DEFAULT_SEMANTIC_GUARD,
   retry: Object.freeze({ maxRetries: 3, baseDelayMs: 2000 }),
 });
 
@@ -71,6 +73,7 @@ export function resolveSettings(settings = {}) {
   const a = s.anthropic || {};
   const g = s.gemini || {};
   const lg = s.loopGuard || {};
+  const sg = s.semanticGuard || {};
   const r = s.retry || {};
   const im = s.images || {};
   const guard = { synthesize: bool(lg.synthesize, d.loopGuard.synthesize) };
@@ -95,6 +98,12 @@ export function resolveSettings(settings = {}) {
     },
     toolRecord: recordPolicy(s.toolRecord),
     loopGuard: guard,
+    semanticGuard: {
+      enabled: bool(sg.enabled, d.semanticGuard.enabled),
+      checkEvery: pos(sg.checkEvery, d.semanticGuard.checkEvery),
+      nudgeMin: typeof sg.nudgeMin === 'number' && Number.isFinite(sg.nudgeMin) ? sg.nudgeMin : d.semanticGuard.nudgeMin,
+      terminateMin: typeof sg.terminateMin === 'number' && Number.isFinite(sg.terminateMin) ? sg.terminateMin : d.semanticGuard.terminateMin,
+    },
     retry: {
       maxRetries: nonNeg(r.maxRetries, d.retry.maxRetries),
       baseDelayMs: nonNeg(r.baseDelayMs, d.retry.baseDelayMs),
@@ -279,6 +288,7 @@ export async function runTurn({
   sessionCacheBoundary = 0,
   affinityKey = '',
   settings,
+  decisions = null,
   resume,
   signal,
   logger = defaultLogger,
@@ -302,6 +312,13 @@ export async function runTurn({
   let step = resume?.steps || 0;
   const usage = newUsage(resume?.usage);
   const guard = new LoopGuard(cfg.loopGuard);
+  const firstUserMsg = (messages || []).find((m) => m?.role === 'user');
+  const goalText = typeof firstUserMsg?.content === 'string'
+    ? firstUserMsg.content
+    : (Array.isArray(firstUserMsg?.content) ? firstUserMsg.content.map((c) => c?.text || '').join('\n') : '');
+  const semanticGuard = toolSet && decisions
+    ? createSemanticLoopGuard({ decisions, settings: cfg.semanticGuard, logger })
+    : null;
   // A continued turn keeps its loop counts: replaying the calls already made means the fallback model
   // gets no fresh budget for a loop the first model was already in.
   for (const tc of toolCalls) guard.check(tc.toolName, tc.args, tc.result);
@@ -427,6 +444,14 @@ export async function runTurn({
         logger('INFO', `terminal tool ${terminalTool} ran; the turn ends`);
         break;
       }
+      if (semanticGuard) {
+        const semVerdict = await semanticGuard.check({ goal: goalText, toolCalls, step });
+        if (semVerdict.action === 'terminate') {
+          text += `\n\n${semVerdict.message}`;
+          break;
+        }
+        if (semVerdict.action === 'nudge') nudges.push(semVerdict.message);
+      }
       if (toolSet && turnTimeoutMs > 0) {
         const elapsedMs = now() - turnStart;
         if (elapsedMs >= turnTimeoutMs * 0.8) {
@@ -466,7 +491,7 @@ export async function runTurn({
   // A stopped loop or a turn approaching its wall-clock deadline already holds the results the model
   // needs. Give it one tool-less step to answer from them (with no tools it cannot loop or start new
   // probes), keeping the tool log. Any failure keeps the gathered text and tool log.
-  const shouldSynthesize = ((guard.terminated && cfg.loopGuard.synthesize) || timeBudgetReached)
+  const shouldSynthesize = (((guard.terminated || semanticGuard?.terminated) && cfg.loopGuard.synthesize) || timeBudgetReached)
     && stepper?.synthesize && !signal?.aborted;
   if (shouldSynthesize) {
     const prompt = timeBudgetReached ? TIME_BUDGET_SYNTHESIZE_PROMPT : SYNTHESIZE_PROMPT;

@@ -194,7 +194,9 @@ export function buildBrain(runtime, deps = {}) {
   });
   const memory = createMemory({
     db, callAgent, files: memoryFiles, getProject: (id) => projects.get(id), processes,
-    recallLimit: settings.resourceLedger.recallLimit, log, clock,
+    recallLimit: settings.resourceLedger.recallLimit,
+    decisions: vertexDecisions, recallDecisions: settings.memoryDecisions,
+    log, clock,
   });
 
   const notifier = createNotifier({
@@ -325,9 +327,12 @@ export function buildBrain(runtime, deps = {}) {
     db, store, generateTitle: (text, type) => vertexText.generateTitle(text, type), memory, projects,
     writeStatusUpdate: notifier.writeStatusUpdate, runner, addressFor, log,
   });
-  const approvalReplies = createApprovalReplies({ db, store, approvals, addressFor, log });
+  const approvalReplies = createApprovalReplies({
+    db, store, approvals, addressFor, decisions: vertexDecisions, settings: settings.approvalDecisions, log,
+  });
   const intake = createIntake({
     db, store, gateway, enforceSchema, notifier, memory, memoryFiles, handlers, approvalReplies, projects, processes,
+    decisions: vertexDecisions,
     capabilityMap: () => capMap,
     assembleConversation: ({ threadId }) => assembleConversation({
       projectId: instance.project, threadId, config: settings.conversation,

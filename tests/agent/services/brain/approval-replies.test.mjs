@@ -9,7 +9,8 @@ import { createClient, firestoreEncode } from '../../../../agent/storage/firesto
 import { COLLECTIONS } from '../../../../agent/storage/collections.mjs';
 import { addressFor, createEnvelopeStore } from '../../../../agent/services/brain/envelope-store.mjs';
 import {
-  chatScopedApprovals, chooseTargets, createApprovalReplies, listApprovals, NOT_AUTHORIZED_REPLY, parseApprovalReply,
+  buildApprovalDecisionRequest, chatScopedApprovals, chooseTargets, createApprovalReplies,
+  evaluateApprovalDecision, listApprovals, NOT_AUTHORIZED_REPLY, parseApprovalReply, parseBareApprovalCommand,
 } from '../../../../agent/services/brain/approval-replies.mjs';
 
 const NOW = Date.parse('2026-10-17T12:00:00.000Z');
@@ -243,4 +244,155 @@ test('in a direct message, the gate raised there is approved; in a space, its ow
   assert.equal(await handler.handle(chatIntake('approve')), 'approved');
   assert.equal((await db.read(`${COLLECTIONS.approvals}/apr-t1`)).status, 'approved');
   assert.equal((await db.read(`${COLLECTIONS.approvals}/apr-t2`)).status, 'pending', 'the other thread\'s gate waits');
+});
+
+// Decision2 natural-language approval intent.
+function fakeDecisions(decideFn) {
+  const calls = [];
+  return {
+    calls,
+    async decide(req) {
+      calls.push(req);
+      return decideFn(req);
+    },
+  };
+}
+
+test('bare approval commands skip Decision2 at 0ms while natural-language replies call Decision2', async () => {
+  assert.deepEqual(parseBareApprovalCommand('approve'), { decision: 'approved', userText: 'approve', numbers: [], all: false });
+  assert.deepEqual(parseBareApprovalCommand('LGTM.'), { decision: 'approved', userText: 'LGTM.', numbers: [], all: false });
+  assert.deepEqual(parseBareApprovalCommand('approve 2 and 3'), { decision: 'approved', userText: 'approve 2 and 3', numbers: [2, 3], all: false });
+  assert.equal(parseBareApprovalCommand('Yes, but fix the typo first'), null);
+  assert.equal(parseBareApprovalCommand('No worries, go ahead and deploy'), null);
+
+  const d2 = fakeDecisions(() => ({
+    ok: true, durationMs: 220,
+    answers: {
+      intent: { choice: 'approve', confidence: 0.96, probabilities: { approve: 0.96, reject: 0.01, conditional_or_question: 0.02, unrelated: 0.01 } },
+      unconditional_approve: { noul: 0.95 },
+      clear_reject: { noul: 0.02 },
+    },
+  }));
+  const store = createEnvelopeStore({ db, clock: () => NOW });
+  await db.write(`${COLLECTIONS.approvals}/apr-1`, {
+    envelopeId: 'w-1', title: 'Deploy', checkpointId: 'c', checkpointIndex: 0, taskIndex: 1,
+    description: 'Deploy', source_channel: 'dashboard', source_thread: 'th-1', requestedBy: 'p@example.com',
+    requestedAt: '2026-10-17T11:50:00.000Z', status: 'pending', _processed: false,
+  });
+  await db.write(`${COLLECTIONS.approvals}/apr-2`, {
+    envelopeId: 'w-2', title: 'Notify', checkpointId: 'c', checkpointIndex: 0, taskIndex: 1,
+    description: 'Notify', source_channel: 'dashboard', source_thread: 'th-2', requestedBy: 'p@example.com',
+    requestedAt: '2026-10-17T11:51:00.000Z', status: 'pending', _processed: false,
+  });
+  await store.save({ id: 'w-1', type: 'M', parent_id: null, status: 'awaiting_approval', intent: 'decide', instruction: 'x', created_at: '2026-10-17T11:00:00.000Z', updated_at: '2026-10-17T11:00:00.000Z', iteration: 1 });
+  await store.save({ id: 'w-2', type: 'M', parent_id: null, status: 'awaiting_approval', intent: 'decide', instruction: 'y', created_at: '2026-10-17T11:00:00.000Z', updated_at: '2026-10-17T11:00:00.000Z', iteration: 1 });
+  let checks = 0;
+  const handler = createApprovalReplies({ db, store, approvals: { checkPending: async () => { checks += 1; } }, addressFor, decisions: d2 });
+
+  // Bare command resolves immediately without calling Decision2.
+  assert.equal(await handler.handle(intake('lgtm', 'th-1')), 'approved');
+  assert.equal(d2.calls.length, 0);
+  assert.equal(checks, 1);
+
+  // Natural-language approval calls Decision2 and resolves th-2.
+  assert.equal(await handler.handle(intake('No worries, go ahead and send it!', 'th-2')), 'approved');
+  assert.equal(d2.calls.length, 1);
+  assert.equal(d2.calls[0].stage, 'approval_reply');
+  assert.equal((await db.read(`${COLLECTIONS.approvals}/apr-2`)).status, 'approved');
+  assert.equal(checks, 2);
+});
+
+test('Decision2 blocks conditional replies and unrelated "yes"/"no" without falling back to regex', async () => {
+  const scenarios = new Map([
+    ['Yes, but change section 2 first', {
+      intent: { choice: 'conditional_or_question', confidence: 0.93, probabilities: { conditional_or_question: 0.93, approve: 0.04, reject: 0.02, unrelated: 0.01 } },
+      unconditional_approve: { noul: 0.12 },
+      clear_reject: { noul: 0.2 },
+    }],
+    ['Yes, also can you pull Q3 numbers later?', {
+      intent: { choice: 'approve', confidence: 0.95, probabilities: { approve: 0.95, reject: 0.01, conditional_or_question: 0.02, unrelated: 0.02 } },
+      unconditional_approve: { noul: 0.95 },
+      clear_reject: { noul: 0.01 },
+      has_separate_request: { noul: 0.85 },
+    }],
+  ]);
+  const d2 = fakeDecisions((req) => {
+    const line = req.input.split('## User Reply\n')[1];
+    return { ok: true, durationMs: 190, answers: scenarios.get(line) };
+  });
+  const store = createEnvelopeStore({ db, clock: () => NOW });
+  await db.write(`${COLLECTIONS.approvals}/apr-1`, {
+    envelopeId: 'w-1', title: 'Send email', checkpointId: 'c', checkpointIndex: 0, taskIndex: 1,
+    description: 'Send email', source_channel: 'dashboard', source_thread: 'th-1', requestedBy: 'p@example.com',
+    requestedAt: '2026-10-17T11:50:00.000Z', status: 'pending', _processed: false,
+  });
+  await store.save({ id: 'w-1', type: 'M', parent_id: null, status: 'awaiting_approval', intent: 'decide', instruction: 'x', created_at: '2026-10-17T11:00:00.000Z', updated_at: '2026-10-17T11:00:00.000Z', iteration: 1 });
+  const handler = createApprovalReplies({ db, store, approvals: { checkPending: async () => {} }, addressFor, decisions: d2 });
+
+  for (const msg of scenarios.keys()) {
+    assert.equal(await handler.handle(intake(msg, 'th-1')), null, `"${msg}" must NOT trigger approval`);
+  }
+  assert.equal((await db.read(`${COLLECTIONS.approvals}/apr-1`)).status, 'pending');
+  assert.equal(d2.calls.length, 2);
+});
+
+test('Decision2 natural-language rejection, multi-target selection, approve_all, and fail-open fallback', async () => {
+  const req = buildApprovalDecisionRequest({
+    userText: 'Ship the vendor email',
+    pending: [{ id: 'a', title: 'Board summary' }, { id: 'b', title: 'Vendor email' }],
+  });
+  assert.ok(req.questions.approve_all);
+  assert.ok(req.questions.target.criteria['2'].includes('Vendor email'));
+
+  const picked = evaluateApprovalDecision({
+    intent: { choice: 'approve', probabilities: { approve: 0.96, reject: 0.01, conditional_or_question: 0.02, unrelated: 0.01 } },
+    unconditional_approve: { noul: 0.94 },
+    clear_reject: { noul: 0.01 },
+    approve_all: { noul: 0.05 },
+    target: { choice: '2', probabilities: { '2': 0.94, '1': 0.04, none_or_ambiguous: 0.02 } },
+  }, { userText: 'Ship the vendor email', pending: [{ id: 'a' }, { id: 'b' }] });
+  assert.deepEqual([picked.decision, picked.numbers, picked.all], ['approved', [2], false]);
+
+  const allPicked = evaluateApprovalDecision({
+    intent: { choice: 'approve', probabilities: { approve: 0.98, reject: 0.01, conditional_or_question: 0.01, unrelated: 0 } },
+    unconditional_approve: { noul: 0.97 },
+    clear_reject: { noul: 0.01 },
+    approve_all: { noul: 0.96 },
+    target: { choice: 'none_or_ambiguous', probabilities: { none_or_ambiguous: 0.9 } },
+  }, { userText: 'Go ahead with all of them', pending: [{ id: 'a' }, { id: 'b' }] });
+  assert.deepEqual([allPicked.decision, allPicked.all], ['approved', true]);
+
+  // Natural-language reject and fail-open when Decision2 returns { ok: false }.
+  const d2Reject = fakeDecisions(() => ({
+    ok: true, durationMs: 210,
+    answers: {
+      intent: { choice: 'reject', probabilities: { reject: 0.94, approve: 0.01, conditional_or_question: 0.04, unrelated: 0.01 } },
+      unconditional_approve: { noul: 0.01 },
+      clear_reject: { noul: 0.93 },
+    },
+  }));
+  const store = createEnvelopeStore({ db, clock: () => NOW });
+  await db.write(`${COLLECTIONS.users}/ana@example.com`, { email: 'ana@example.com', role: 'member' });
+  await db.write(`${COLLECTIONS.approvals}/apr-chat`, {
+    envelopeId: 'w-1', title: 'Send summary', checkpointId: 'c', checkpointIndex: 0, taskIndex: 1,
+    description: 'Send', source_channel: 'gchat', source_thread: SPACE.thread, requestedBy: 'users/1',
+    requestedAt: '2026-10-17T11:50:00.000Z', status: 'pending', _processed: false,
+  });
+  await store.save({ id: 'w-1', type: 'M', parent_id: null, status: 'awaiting_approval', intent: 'decide', instruction: 'x', source_channel: 'gchat', source_meta: { address: SPACE }, created_at: '2026-10-17T11:00:00.000Z', updated_at: '2026-10-17T11:00:00.000Z', iteration: 1 });
+  const hReject = createApprovalReplies({ db, store, approvals: { checkPending: async () => {} }, addressFor, decisions: d2Reject });
+  assert.equal(await hReject.handle(chatIntake('Hold off — the numbers in Q3 are stale')), 'rejected');
+  const rejectedDoc = await db.read(`${COLLECTIONS.approvals}/apr-chat`);
+  assert.deepEqual([rejectedDoc.status, rejectedDoc.resolvedBy], ['rejected', 'ana@example.com']);
+  assert.match(rejectedDoc.reason, /numbers in Q3 are stale/);
+
+  // Fail-open when Decision2 errors.
+  await db.write(`${COLLECTIONS.approvals}/apr-open`, {
+    envelopeId: 'w-2', title: 'Deploy', checkpointId: 'c', checkpointIndex: 0, taskIndex: 1,
+    description: 'Deploy', source_channel: 'dashboard', source_thread: 'th-open', requestedBy: 'p@example.com',
+    requestedAt: '2026-10-17T11:50:00.000Z', status: 'pending', _processed: false,
+  });
+  await store.save({ id: 'w-2', type: 'M', parent_id: null, status: 'awaiting_approval', intent: 'decide', instruction: 'y', created_at: '2026-10-17T11:00:00.000Z', updated_at: '2026-10-17T11:00:00.000Z', iteration: 1 });
+  const d2Down = fakeDecisions(() => ({ ok: false, error: 'timeout' }));
+  const hOpen = createApprovalReplies({ db, store, approvals: { checkPending: async () => {} }, addressFor, decisions: d2Down });
+  assert.equal(await hOpen.handle(intake('yes', 'th-open')), 'approved');
 });

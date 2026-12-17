@@ -150,6 +150,12 @@ export function gatewaySettings(contracts) {
       semanticNudge: g.semantic_nudge_threshold,
       semanticTerminate: g.semantic_terminate_threshold,
     },
+    semanticGuard: {
+      enabled: g.semantic_guard_enabled,
+      checkEvery: g.semantic_guard_check_every,
+      nudgeMin: g.semantic_guard_nudge_min,
+      terminateMin: g.semantic_guard_terminate_min,
+    },
     retry: { maxRetries: g.retry_max, baseDelayMs: g.retry_base_delay_ms },
     session: { enabled: contracts.session.enabled, excludedOrgans: contracts.session.excluded_organs },
     maxBodyBytes: g.max_body_bytes,

@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 import { loadContracts } from '../../../../config/contracts.mjs';
 import { EXECUTOR_DEFAULTS } from '../../../../agent/work/checkpoint-executor.mjs';
 import { VERIFY_DEFAULTS } from '../../../../agent/organs/cerebellum/verify.mjs';
+import { MEMORY_RERANK_DEFAULTS } from '../../../../agent/organs/temporal-memory/semantic-rerank.mjs';
+import { KB_RERANK_DEFAULTS } from '../../../../agent/work/company-knowledge.mjs';
+import { APPROVAL_DECISIONS_DEFAULTS } from '../../../../agent/services/brain/approval-replies.mjs';
+import { INTAKE_DECISIONS_DEFAULTS } from '../../../../agent/services/brain/intake-triage.mjs';
 import { DEFAULT_ARCHIVAL_CONFIG } from '../../../../agent/work/archival.mjs';
 import { ORGANS } from '../../../../agent/gateway/organs.mjs';
 import {
@@ -72,6 +76,11 @@ test('the brain settings are complete and copy, never share, the frozen contract
   assert.equal(s.maxIterations, contracts.brain.max_iterations);
   assert.deepEqual(s.respondReads, ['recent_work']);
   assert.equal(s.effortDefault, contracts.effort.default);
+  assert.deepEqual(Object.keys(s.approvalDecisions).sort(), Object.keys(APPROVAL_DECISIONS_DEFAULTS).sort());
+  assert.deepEqual(Object.keys(s.intakeDecisions).sort(), Object.keys(INTAKE_DECISIONS_DEFAULTS).sort());
+  assert.equal(s.memoryDecisions.enabled, contracts.memory.recall_decisions_enabled);
+  assert.equal(s.memoryDecisions.minScore, MEMORY_RERANK_DEFAULTS.minScore);
+  assert.equal(s.memoryDecisions.kbMinScore, KB_RERANK_DEFAULTS.minScore);
   s.compaction.trigger_pct = 0.1;
   assert.notEqual(contracts.compaction.trigger_pct, 0.1);
 });

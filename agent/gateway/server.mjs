@@ -40,6 +40,7 @@ const TIERS = new Set(['boot', 'mission', 'volatile']);
  * @param {object}   o.tools          from createToolRegistry()
  * @param {object}   [o.settings]     the turn settings (turn-loop.mjs DEFAULT_SETTINGS) plus
  *                                    `session` and `maxBodyBytes` (DEFAULT_SERVER_SETTINGS)
+ * @param {object}   [o.decisions]    optional client from vertex-decisions.mjs for semantic loop guard
  * @param {object}   [o.sessions]     from createSessionStore(); a default store when omitted
  * @param {string}   [o.skillCatalog] the skill index text from buildSkillCatalog()
  * @param {Function} [o.logger]       (level, msg, fields?) logger
@@ -53,6 +54,7 @@ export function createGatewayServer({
   organs,
   tools,
   settings = {},
+  decisions = null,
   sessions = createSessionStore(),
   skillCatalog = '',
   logger = defaultLogger,
@@ -259,6 +261,7 @@ export function createGatewayServer({
         sessionCacheBoundary,
         affinityKey: `gateway-${organId}-${process.pid}`,
         settings,
+        decisions,
         signal,
         logger: log,
         now,

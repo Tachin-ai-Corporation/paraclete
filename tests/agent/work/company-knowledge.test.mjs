@@ -10,6 +10,7 @@ import { resolveKnowledgeHub } from '../../../agent/work/company-knowledge-hub.m
 import {
   abstractDocument,
   chunkDocumentText,
+  classifyCompanyKnowledgeWithDecisions,
   evaluateSourceFreshness,
   inferKnowledgeLayer,
   parseCsvRows,
@@ -313,4 +314,77 @@ test('dual-layer Core vs Pulse filtering, abstraction, and addons hub resolution
   } finally {
     clearKnowledgeHubCache();
   }
+});
+
+test('searchCompanyKnowledge reranks semantic hits with Decision2 and classifyCompanyKnowledgeWithDecisions handles metadata & fail-open', async () => {
+  const db = makeFakeDb();
+  await upsertCompanySource(db, {
+    id: 'src-retention',
+    title: 'Data Deletion Policy',
+    category: 'privacy',
+    knowledgeLayer: 'core',
+    summary: 'Customer accounts and telemetry records are purged 90 days after account closure.',
+    content: '# Data Deletion\nAll personal data is erased within 90 days of contract termination.',
+  });
+  await upsertCompanySource(db, {
+    id: 'src-snacks',
+    title: 'Office Pantry Guidelines',
+    category: 'general',
+    knowledgeLayer: 'pulse',
+    summary: 'How we store and archive weekly pantry retention receipts.',
+    content: '# Pantry\nReceipts are kept on file for weekly accounting.',
+  });
+
+  // Query ("how long do we hold onto user information?") has zero overlap with src-retention except "retention" hitting src-snacks!
+  const lexicalOnly = await searchCompanyKnowledge(db, { query: 'pantry retention receipts', limit: 2 });
+  assert.equal(lexicalOnly[0].id, 'src-snacks');
+
+  const semanticHits = await searchCompanyKnowledge(db, {
+    query: 'how long do we retain user personal information before erasure',
+    limit: 2,
+    decisions: {
+      async decide(req) {
+        const idx = req.input.indexOf('Data Deletion Policy') < req.input.indexOf('Office Pantry Guidelines') ? ['k_1', 'k_2'] : ['k_2', 'k_1'];
+        return {
+          ok: true, durationMs: 120,
+          answers: { [idx[0]]: { score: 2.9 }, [idx[1]]: { score: 0.3 } },
+        };
+      },
+    },
+  });
+  assert.deepEqual(semanticHits.map((h) => h.id), ['src-retention']);
+  assert.equal(semanticHits[0].semanticScore, 2.9);
+
+  // Classify with Decision2 and fail-open fallback.
+  const clsOk = await classifyCompanyKnowledgeWithDecisions({
+    title: 'SOC2 Type II Controls',
+    summary: 'Production KMS encryption and access controls.',
+    existingTitles: ['Vendor DPA Template'],
+    decisions: {
+      async decide() {
+        return {
+          ok: true,
+          answers: {
+            category: { choice: 'security', confidence: 0.96, probabilities: { security: 0.96, general: 0.04 } },
+            layer: { choice: 'core', confidence: 0.95, probabilities: { core: 0.95, pulse: 0.05 } },
+            contains_pii: { noul: 0.02 },
+            is_duplicate: { noul: 0.04 },
+          },
+        };
+      },
+    },
+  });
+  assert.equal(clsOk.usedDecisions, true);
+  assert.equal(clsOk.category, 'security');
+  assert.equal(clsOk.layer, 'core');
+  assert.equal(clsOk.containsPii, false);
+  assert.equal(clsOk.isDuplicate, false);
+
+  const clsFallback = await classifyCompanyKnowledgeWithDecisions({
+    title: 'Weekly Incident Digest #12',
+    decisions: { async decide() { return { ok: false, error: 'down' }; } },
+  });
+  assert.equal(clsFallback.usedDecisions, false);
+  assert.equal(clsFallback.layer, 'pulse');
+  assert.equal(clsFallback.category, 'operations');
 });

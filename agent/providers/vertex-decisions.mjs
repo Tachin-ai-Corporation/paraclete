@@ -54,6 +54,65 @@ export function scoreQuestion(instructions, criteria) {
 }
 
 /**
+ * Extracts a numeric probability/score from a Decisions API `noul` answer, or null if absent.
+ * Handles Vertex wire keys (`noul`, `confidence`) and synthetic test fixtures (`score`).
+ *
+ * @param {object|null|undefined} answer
+ * @returns {number|null}
+ */
+export function readNoulScore(answer) {
+  const raw = answer?.noul ?? answer?.confidence ?? answer?.score;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
+/**
+ * Extracts selected choice, top confidence, and per-option probability map from a Decisions API
+ * `choice` answer. Handles Vertex wire keys (`choice`, `confidence`, `probabilities`) and falls
+ * back to `scores` when provided by test fixtures.
+ *
+ * @param {object|null|undefined} answer
+ * @returns {{choice: string|null, confidence: number|null, probabilities: Record<string, number>}}
+ */
+export function readChoiceAnswer(answer) {
+  const choice = typeof answer?.choice === 'string' && answer.choice ? answer.choice : null;
+  const probSource = answer?.probabilities && typeof answer.probabilities === 'object'
+    ? answer.probabilities
+    : (answer?.scores && typeof answer.scores === 'object' ? answer.scores : {});
+  const probabilities = {};
+  for (const [key, val] of Object.entries(probSource)) {
+    if (typeof val === 'number' && Number.isFinite(val)) probabilities[key] = val;
+  }
+  let confidence = typeof answer?.confidence === 'number' && Number.isFinite(answer.confidence) ? answer.confidence : null;
+  if (confidence === null && choice && typeof probabilities[choice] === 'number') {
+    confidence = probabilities[choice];
+  }
+  return { choice, confidence, probabilities };
+}
+
+/**
+ * Extracts numeric expected score, top confidence, and per-level probability map from a
+ * Decisions API `score` answer. Handles Vertex wire keys (`score`, `confidence`, `probabilities`)
+ * and synthetic test fixtures.
+ *
+ * @param {object|null|undefined} answer
+ * @returns {{score: number|null, confidence: number|null, probabilities: Record<string, number>}}
+ */
+export function readScoreAnswer(answer) {
+  const score = typeof answer?.score === 'number' && Number.isFinite(answer.score) ? answer.score : null;
+  const probSource = answer?.probabilities && typeof answer.probabilities === 'object'
+    ? answer.probabilities
+    : (answer?.scores && typeof answer.scores === 'object' ? answer.scores : {});
+  const probabilities = {};
+  for (const [key, val] of Object.entries(probSource)) {
+    if (typeof val === 'number' && Number.isFinite(val)) probabilities[key] = val;
+  }
+  const confidence = typeof answer?.confidence === 'number' && Number.isFinite(answer.confidence)
+    ? answer.confidence
+    : null;
+  return { score, confidence, probabilities };
+}
+
+/**
  * Creates a Vertex AI Decisions client using application IAM OAuth tokens.
  *
  * @param {object}   config
