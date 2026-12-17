@@ -130,6 +130,28 @@ describe('support-desk skill CLIs', () => {
               }],
             };
           }
+          if (status === 'spam_quarantine') {
+            return {
+              tickets: [
+                {
+                  id: 'tkt_quar_bounce',
+                  ticketNumber: 'TKT-1030',
+                  status: 'spam_quarantine',
+                  requester: { email: 'mailer-daemon@example.org' },
+                  createdAt: '2026-12-10T10:00:00Z',
+                },
+                {
+                  id: 'tkt_quar_relay',
+                  ticketNumber: 'TKT-1033',
+                  status: 'spam_quarantine',
+                  quarantineReason: 'relayed_group_dmarc_fail_unconfigured',
+                  requester: { email: 'customer@example.org' },
+                  createdAt: '2026-12-10T11:00:00Z',
+                  gmailThreadId: 'thr_quarantined',
+                },
+              ],
+            };
+          }
           return {
             counts: { all: 10 },
             tickets: [{ id: 'tkt_wait1', gmailThreadId: 'thr_synced' }],
@@ -150,6 +172,10 @@ describe('support-desk skill CLIs', () => {
               id: 'thr_unsynced',
               messages: [{ id: 'm2', from: 'newcust@example.org', subject: 'Missed sync inquiry', date: '2026-12-10T12:00:00Z', internalDate: Date.parse('2026-12-10T12:00:00Z'), labelIds: ['INBOX'] }],
             },
+            {
+              id: 'thr_quarantined',
+              messages: [{ id: 'm3', from: 'customer@example.org', subject: 'Quarantined inquiry', date: '2026-12-10T11:00:00Z', internalDate: Date.parse('2026-12-10T11:00:00Z'), labelIds: ['SPAM'] }],
+            },
           ],
         }),
       };
@@ -163,7 +189,8 @@ describe('support-desk skill CLIs', () => {
       assert.equal(out.policiesCount, 1);
       assert.equal(out.agingWaitingTickets.length, 1);
       assert.equal(out.agingWaitingTickets[0].ticketNumber, 'TKT-1025');
-      assert.equal(out.inboxCheck.scannedThreads, 2);
+      assert.deepEqual(out.recentQuarantinedTickets.map((t) => t.ticketNumber), ['TKT-1033']);
+      assert.equal(out.inboxCheck.scannedThreads, 3);
       assert.deepEqual(out.inboxCheck.unsyncedExternalThreads.map((t) => t.threadId), ['thr_unsynced']);
       assert.equal(out.quietQueue, false);
     } finally {

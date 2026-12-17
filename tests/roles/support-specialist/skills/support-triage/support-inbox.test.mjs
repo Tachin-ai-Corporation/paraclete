@@ -212,7 +212,7 @@ describe('support-inbox', () => {
 
     const snap = JSON.parse(scanRes.out);
     assert.equal(snap.mailbox, 'agent@example.com');
-    assert.equal(snap.query, '(to:support@example.com OR cc:support@example.com)');
+    assert.equal(snap.query, '(to:support@example.com OR cc:support@example.com OR list:support@example.com)');
     assert.equal(snap.omittedAutomated, 1);
     assert.deepEqual(snap.counts, {
       total: 11,

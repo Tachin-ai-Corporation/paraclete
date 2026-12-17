@@ -145,6 +145,10 @@ export function parseMessage(raw) {
     deliveredTo: header(headers, 'Delivered-To'),
     xOriginalSender: header(headers, 'X-Original-Sender'),
     returnPath: header(headers, 'Return-Path'),
+    authenticationResults: header(headers, 'Authentication-Results'),
+    arcAuthenticationResults: (headers || [])
+      .filter((x) => String(x?.name || '').toLowerCase() === 'arc-authentication-results')
+      .map((x) => String(x?.value || '')),
     text: plain.length ? plain.join('\n').replace(/\r\n/g, '\n').trim() : htmlToText(html.join('\n')),
     html: !plain.length && html.length > 0,
     attachments,
