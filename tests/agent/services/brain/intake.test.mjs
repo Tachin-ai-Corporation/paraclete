@@ -29,7 +29,7 @@ beforeEach(() => firestore.reset());
 
 const vertexText = createVertexText({ projectId: 'your-gcp-project', fetch: async () => { throw new Error('no network'); }, getAccessToken: async () => 't', logger: () => {} });
 
-async function setup({ classify, compose = 'Grounded.', approval = null, ack = 'On it.' } = {}) {
+async function setup({ classify, compose = 'Grounded.', approval = null, ack = 'On it.', decisions = null } = {}) {
   const gw = await startFakeGateway({
     respond: (turn) => {
       if (turn.user.includes('"mode":"classify"')) {
@@ -55,6 +55,7 @@ async function setup({ classify, compose = 'Grounded.', approval = null, ack = '
     memoryFiles: { workingMemory: () => '', deepTruths: () => '' },
     handlers: { newMission: route('newMission'), attach: route('attach'), continueMission: route('continueMission'), cancel: route('cancel'), respond: route('respond') },
     approvalReplies: { handle: async () => { calls.approvals += 1; return approval; } },
+    decisions,
     capabilityMap: () => '## motor\n- Shell',
     settings,
     clock: () => NOW,
@@ -199,6 +200,93 @@ test('automated system senders get no acknowledgment and yield priority to inter
     assert.equal(t.calls.handlers[0][1][2].ackText, 'On it.');
     assert.equal(t.calls.handlers[1][1][2].ackText, null, 'automated sender receives no conversational ack');
     assert.equal(t.calls.acks, 1);
+  } finally {
+    await t.stop();
+  }
+});
+
+test('Decision2 fast-paths clear new_mission, continue, and cancel without calling Cortex classify', async () => {
+  let d2Mode = 'new';
+  const decisions = {
+    async decide() {
+      if (d2Mode === 'fail') return { ok: false, error: 'timeout' };
+      if (d2Mode === 'respond') {
+        return {
+          ok: true, durationMs: 140,
+          answers: {
+            classification: { choice: 'respond', probabilities: { respond: 0.97 } },
+            self_contained: { noul: 0.9 },
+            stakes: { choice: 'routine', probabilities: { routine: 0.95 } },
+            is_routine_lookup: { noul: 0.05 },
+          },
+        };
+      }
+      if (d2Mode === 'continue') {
+        return {
+          ok: true, durationMs: 150,
+          answers: {
+            classification: { choice: 'continue', probabilities: { continue: 0.96 } },
+            active_target: { choice: 'A1', probabilities: { A1: 0.95, none: 0.05 } },
+          },
+        };
+      }
+      if (d2Mode === 'cancel') {
+        return {
+          ok: true, durationMs: 130,
+          answers: {
+            classification: { choice: 'cancel', probabilities: { cancel: 0.96 } },
+            active_target: { choice: 'A1', probabilities: { A1: 0.95, none: 0.05 } },
+          },
+        };
+      }
+      return {
+        ok: true, durationMs: 160,
+        answers: {
+          classification: { choice: 'new_mission', probabilities: { new_mission: 0.97, respond: 0.01, attach: 0.01, continue: 0.01, cancel: 0 } },
+          self_contained: { noul: 0.95 },
+          stakes: { choice: 'routine', probabilities: { routine: 0.95 } },
+          is_routine_lookup: { noul: 0.92 },
+        },
+      };
+    },
+  };
+  const t = await setup({
+    classify: { classification: 'respond', reasoning: 'fallback', response: 'Good morning!' },
+    decisions,
+  });
+  try {
+    // 1. Confident new_mission lookup fast-paths with 0 gateway turns.
+    await writeIntake(db, { id: 'i-dashboard-f1', text: 'Check today calendar events', at: '2026-10-17T12:00:00.000Z' });
+    await t.intake.poll();
+    assert.equal(t.gw.turns.length, 0);
+    assert.equal(t.calls.handlers[0][0], 'newMission');
+    assert.equal(t.calls.handlers[0][1][1].intent, 'lookup');
+
+    // 2. Confident continue against needs_input fast-paths cleanly.
+    await db.write(`${COLLECTIONS.work}/w-ask`, { id: 'w-ask', type: 'M', parent_id: null, status: 'needs_input', instruction: 'Draft policy', created_at: '2026-10-17T11:00:00.000Z' });
+    d2Mode = 'continue';
+    await writeIntake(db, { id: 'i-dashboard-f2', text: 'Use 90 days retention', at: '2026-10-17T12:01:00.000Z' });
+    await t.intake.poll();
+    assert.equal(t.gw.turns.length, 0);
+    assert.deepEqual([t.calls.handlers[1][0], t.calls.handlers[1][1][1].continue_mission], ['continueMission', 'w-ask']);
+
+    // 3. Confident cancel fast-paths cleanly.
+    d2Mode = 'cancel';
+    await writeIntake(db, { id: 'i-dashboard-f3', text: 'Cancel the policy draft', at: '2026-10-17T12:02:00.000Z' });
+    await t.intake.poll();
+    assert.equal(t.gw.turns.length, 0);
+    assert.deepEqual([t.calls.handlers[2][0], t.calls.handlers[2][1][1].cancel_target], ['cancel', 'w-ask']);
+
+    // 4. respond escalates to Cortex classify, and Decision2 failure also fails open.
+    d2Mode = 'respond';
+    await writeIntake(db, { id: 'i-dashboard-f4', text: 'Thanks!', at: '2026-10-17T12:03:00.000Z' });
+    await t.intake.poll();
+    d2Mode = 'fail';
+    await writeIntake(db, { id: 'i-dashboard-f5', text: 'Hi there', at: '2026-10-17T12:04:00.000Z' });
+    await t.intake.poll();
+    assert.equal(t.gw.turns.length, 2);
+    assert.equal(t.calls.handlers[3][0], 'respond');
+    assert.equal(t.calls.handlers[4][0], 'respond');
   } finally {
     await t.stop();
   }

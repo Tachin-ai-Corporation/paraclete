@@ -12,6 +12,7 @@ import { toStr } from '../../providers/to-str.mjs';
 import { appendTurn, compactThread, readThread, threadKeyFor } from '../../context/thread-ledger.mjs';
 import { cueTokens, extractCues, recentWorkDigest } from '../../organs/temporal-memory/work-recall.mjs';
 import { classifyBlocks, cortexSystem, cortexUser, respondComposeBlocks } from './prompt-assembly.mjs';
+import { buildIntakeDecisionRequest, evaluateIntakeDecision } from './intake-triage.mjs';
 
 /** Attempts at one intake before it is marked failed. */
 export const MAX_INTAKE_ATTEMPTS = 3;
@@ -57,6 +58,7 @@ export const RESPOND_READS = Object.freeze({
  * @param {object}   deps.approvalReplies approval-replies.mjs
  * @param {object}   [deps.projects]      the project registry
  * @param {object}   [deps.processes]     the process registry
+ * @param {object}   [deps.decisions]     optional client from vertex-decisions.mjs for triage fast-path
  * @param {Function} deps.capabilityMap   () => string
  * @param {Function} [deps.assembleConversation] ({ threadId }) => conversation | null (dashboard threads)
  * @param {object}   deps.settings        brainSettings()
@@ -66,7 +68,7 @@ export const RESPOND_READS = Object.freeze({
 export function createIntake(deps) {
   const {
     db, store, gateway, enforceSchema, notifier, memory, memoryFiles, handlers, approvalReplies,
-    projects = null, processes = null, settings, log = () => {},
+    projects = null, processes = null, decisions = null, settings, log = () => {},
   } = deps;
   const intakePath = (id) => `${COLLECTIONS.intake}/${id}`;
   const setIntake = (id, fields) => db.patch(intakePath(id), Object.keys(fields), firestoreEncode(fields));
@@ -192,18 +194,59 @@ export function createIntake(deps) {
       cues: extractCues(ambientText),
     });
     const respondReads = (settings.respondReads || []).filter((id) => RESPOND_READS[id]).map((id) => ({ id, description: RESPOND_READS[id] }));
-    const inbound = { text: intake.text, source: intake.source, source_meta: intake.source_meta || {} };
+    const inbound = {
+      text: intake.text, source: intake.source, source_meta: intake.source_meta || {},
+      ...(Array.isArray(intake.attachments) && intake.attachments.length ? { attachments: intake.attachments } : {}),
+    };
+    const allProjects = projects?.getAll() || {};
 
-    const decision = await gateway.askJson({
-      mode: 'classify',
-      system: system(),
-      user: cortexUser(classifyBlocks({
-        inbound, conversation: convo?.block || null, lastAgentReply, memory: ambient, activeEnvelopes: active,
-        recentMissions: recent, respondReads, capabilityMap: deps.capabilityMap(),
-        projects: projects?.getAll() || {}, processes: processes?.getAllProcesses() || {},
-      })),
-      enforceSchema,
-    });
+    let decision = null;
+    if (decisions && typeof decisions.decide === 'function' && (settings.intakeDecisions?.enabled ?? true)) {
+      const d2Req = buildIntakeDecisionRequest({
+        inbound,
+        conversation: convo?.block || null,
+        lastAgentReply,
+        memory: ambient,
+        activeEnvelopes: active,
+        recentMissions: recent,
+        projects: allProjects,
+      });
+      const d2Res = await decisions.decide({ stage: 'intake_triage', input: d2Req.input, questions: d2Req.questions });
+      if (d2Res?.ok) {
+        const gate = evaluateIntakeDecision(d2Res.answers, {
+          inbound,
+          conversation: convo?.block || null,
+          lastAgentReply,
+          activeEnvelopes: active,
+          recentMissions: recent,
+          projects: allProjects,
+          defaultProjectId: projects?.getDefaultId?.() || null,
+          settings: settings.intakeDecisions,
+        });
+        if (gate.fastPath) {
+          log('INFO', `[intake-triage] ${intake.id}: Decision2 FAST_PATH ${gate.decision.classification} in ${d2Res.durationMs || 0}ms (${gate.reason})`);
+          decision = gate.decision;
+        } else {
+          log('INFO', `[intake-triage] ${intake.id}: Decision2 escalate (${gate.reason}) in ${d2Res.durationMs || 0}ms`);
+        }
+      } else {
+        log('WARN', `[intake-triage] ${intake.id}: Decision2 unavailable (${d2Res?.error || 'unknown'}); escalating to Cortex`);
+      }
+    }
+
+    if (!decision) {
+      decision = await gateway.askJson({
+        mode: 'classify',
+        system: system(),
+        user: cortexUser(classifyBlocks({
+          inbound: { text: intake.text, source: intake.source, source_meta: intake.source_meta || {} },
+          conversation: convo?.block || null, lastAgentReply, memory: ambient, activeEnvelopes: active,
+          recentMissions: recent, respondReads, capabilityMap: deps.capabilityMap(),
+          projects: allProjects, processes: processes?.getAllProcesses() || {},
+        })),
+        enforceSchema,
+      });
+    }
     if (!decision || decision.error) {
       throw new Error(`classification failed: ${JSON.stringify(decision?.error || decision).substring(0, 200)}`);
     }

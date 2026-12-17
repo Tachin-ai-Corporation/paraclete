@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServiceRuntime, readAdminSettings, skillDirectories } from '../service-runtime.mjs';
 import { createModelClients } from '../../gateway/model-clients.mjs';
+import { createVertexDecisions } from '../../providers/vertex-decisions.mjs';
 import { createOrganRegistry } from '../../gateway/organs.mjs';
 import { createToolRegistry } from '../../gateway/tools.mjs';
 import { createSessionStore } from '../../gateway/sessions.mjs';
@@ -116,6 +117,15 @@ export async function buildGateway(runtime, deps = {}) {
   });
 
   const settings = gatewaySettings(contracts);
+  const vertexDecisions = deps.vertexDecisions !== undefined ? deps.vertexDecisions : createVertexDecisions({
+    projectId: instance.project,
+    location: contracts.vertex.location,
+    model: contracts.vertex.decisions_model,
+    timeoutMs: contracts.vertex.decisions_timeout_ms,
+    logger: log,
+    ...(runtime.getAccessToken ? { getAccessToken: runtime.getAccessToken } : {}),
+    ...(runtime.fetch ? { fetch: runtime.fetch } : {}),
+  });
   // The instance record says whether there is a Workspace account: without one, the Workspace skills
   // stay out of the catalog.
   const skillCatalog = buildSkillCatalog(skillDirs, { instance });
@@ -125,6 +135,7 @@ export async function buildGateway(runtime, deps = {}) {
     organs,
     tools,
     settings,
+    decisions: vertexDecisions,
     sessions: createSessionStore(sessionLimits(contracts)),
     skillCatalog,
     logger: log,

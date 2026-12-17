@@ -539,6 +539,7 @@ export async function searchCompanyKnowledge(db, {
   sinceDays = 0,
   limit = 8,
   now = Date.now,
+  includeZeroOverlap = false,
 } = {}) {
   const qStr = String(query || '').trim();
   const terms = tokenizeQuery(qStr);
@@ -555,14 +556,15 @@ export async function searchCompanyKnowledge(db, {
   ]);
 
   const hits = [];
+  const semanticExtra = [];
+  const wantSemanticPool = Boolean(includeZeroOverlap && qStr);
 
   for (const p of precedents) {
     const pNotesText = (p.notes || []).map((n) => n.text).join(' ');
     const titleScore = scoreTextOverlap(`${p.topic} ${p.question} ${(p.tags || []).join(' ')}`, terms, fullLower) * 2.0;
     const answerScore = scoreTextOverlap(`${p.approvedAnswer} ${p.fallbackPosition} ${pNotesText}`, terms, fullLower);
     const total = terms.length === 0 ? 1 : titleScore + answerScore;
-    if (terms.length > 0 && total <= 0) continue;
-    hits.push({
+    const item = {
       hitType: 'precedent',
       knowledgeLayer: 'core',
       id: p.id,
@@ -585,7 +587,12 @@ export async function searchCompanyKnowledge(db, {
       sourceRef: p.sourceRef || '',
       notes: Array.isArray(p.notes) ? p.notes : [],
       noteCount: Array.isArray(p.notes) ? p.notes.length : 0,
-    });
+    };
+    if (terms.length > 0 && total <= 0) {
+      if (wantSemanticPool) semanticExtra.push({ ...item, score: 0 });
+      continue;
+    }
+    hits.push(item);
   }
 
   for (const s of sources) {
@@ -605,7 +612,6 @@ export async function searchCompanyKnowledge(db, {
       }
     }
     const base = terms.length === 0 ? 1 : titleWeight + metaWeight + Math.max(abstractWeight, bestChunkScore);
-    if (terms.length > 0 && base <= 0) continue;
     let adjusted = s.isStale ? base * 0.8 : base;
     if (s.knowledgeLayer === 'pulse') {
       const updatedMs = Date.parse(s.updatedAt || s.syncedAt || '');
@@ -616,7 +622,7 @@ export async function searchCompanyKnowledge(db, {
       adjusted += 0.8;
     }
 
-    hits.push({
+    const item = {
       hitType: 'source',
       knowledgeLayer: normalizeLayer(s.knowledgeLayer, 'core'),
       id: s.id,
@@ -639,12 +645,19 @@ export async function searchCompanyKnowledge(db, {
       sourceRef: s.driveId ? `drive:${s.driveId}` : s.id,
       notes: Array.isArray(s.notes) ? s.notes : [],
       noteCount: Array.isArray(s.notes) ? s.notes.length : 0,
-    });
+    };
+    if (terms.length > 0 && base <= 0) {
+      if (wantSemanticPool) semanticExtra.push({ ...item, score: 0 });
+      continue;
+    }
+    hits.push(item);
   }
 
-  return hits
-    .sort((a, b) => b.score - a.score || (a.hitType === 'precedent' ? -1 : 1))
-    .slice(0, Math.max(1, Math.min(Number(limit) || 8, 50)));
+  const maxLimit = Math.max(1, Math.min(Number(limit) || 8, 50));
+  hits.sort((a, b) => b.score - a.score || (a.hitType === 'precedent' ? -1 : 1));
+  if (wantSemanticPool) return [...hits, ...semanticExtra];
+
+  return hits.slice(0, maxLimit);
 }
 
 /** Renders a bounded context block for brain recall without leaking full raw documents. */

@@ -19,8 +19,10 @@ import {
 } from './context-maintenance.mjs';
 import { renderResources, resourceKey } from '../../work/resource-ledger.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
-import { renderKnowledgeRecallBlock, searchCompanyKnowledge } from '../../work/company-knowledge.mjs';
+import { renderKnowledgeRecallBlock } from '../../work/company-knowledge.mjs';
+import { searchCompanyKnowledgeWithDecisions } from '../../work/company-knowledge-decisions.mjs';
 import { resolveKnowledgeHub } from '../../work/company-knowledge-hub.mjs';
+import { rerankCoreMemory } from './semantic-rerank.mjs';
 
 /** The markers around the candidates recall hands the memory organ; its prompt and skill name them. */
 export const PRELOADED_START = '--- PRE-LOADED MEMORY DATA ---';
@@ -131,12 +133,16 @@ export function createMemoryFiles({ workingMemoryFile, deepTruthsFile, hardCapCh
  * @param {Function} [deps.getProject]   (id) => project; the project registry's
  * @param {object}   [deps.processes]    the process registry: ensureLoaded(), getProcess(id)
  * @param {number}   [deps.recallLimit]  how many known resources recall offers
+ * @param {object}   [deps.decisions]    optional client from vertex-decisions.mjs for semantic recall reranking
+ * @param {object}   [deps.recallDecisions] memory_decisions settings from brainSettings()
  * @param {Function} [deps.log]
  * @param {Function} [deps.clock]
  */
 export function createMemory({
   db, callAgent, files, getProject = () => null, processes = null,
   recallLimit = 40, // default; callers pass the contracts value (memory.resource_ledger.recall_limit)
+  decisions = null,
+  recallDecisions = {},
   log = () => {}, clock = Date.now,
 }) {
   const firestoreQuery = (collection, filters, opts) => db.query('', collection, filters, opts);
@@ -185,9 +191,19 @@ export function createMemory({
       if (wm) blocks.push(`## Working Memory (MEMORY.md)\n${wm}`);
 
       const entries = await coreMemory();
-      const matched = selectQueryMatches(entries, terms).slice(0, 10);
+      const lexicalMatched = selectQueryMatches(entries, terms).slice(0, 10);
+      const reranked = await rerankCoreMemory({
+        query: enriched,
+        entries: entries.filter((e) => e.category !== 'resources'),
+        lexicalMatched,
+        decisions,
+        settings: recallDecisions,
+        log,
+      });
+      const matched = reranked.matched;
       if (matched.length) {
-        blocks.push(`## Core Memory (query: ${terms.join(' ')})\n${renderCoreMemory(matched)}`);
+        const heading = reranked.usedDecisions ? '## Core Memory (semantic relevance match)' : `## Core Memory (query: ${terms.join(' ')})`;
+        blocks.push(`${heading}\n${renderCoreMemory(matched)}`);
         if (typeof db?.patch === 'function') {
           const recalledIso = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
           Promise.allSettled(
@@ -250,7 +266,18 @@ export function createMemory({
           });
           if (kbProject) kbDb = db.forProject(kbProject);
         }
-        const hits = await searchCompanyKnowledge(kbDb, { query: enriched, limit: 5, now: () => now });
+        const hits = await searchCompanyKnowledgeWithDecisions(kbDb, {
+          query: enriched,
+          limit: 5,
+          now: () => now,
+          decisions,
+          decisionsSettings: {
+            enabled: recallDecisions?.kbEnabled,
+            minScore: recallDecisions?.kbMinScore,
+            maxCandidates: recallDecisions?.kbMaxCandidates,
+          },
+          log,
+        });
         const kbBlock = renderKnowledgeRecallBlock(hits, { maxChars: 1800 });
         if (kbBlock) {
           kbHits = hits.length;

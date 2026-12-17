@@ -8,6 +8,9 @@ import {
   noulQuestion,
   choiceQuestion,
   scoreQuestion,
+  readNoulScore,
+  readChoiceAnswer,
+  readScoreAnswer,
   createVertexDecisions,
 } from '../../../agent/providers/vertex-decisions.mjs';
 
@@ -30,6 +33,37 @@ describe('question builders', () => {
       scoreQuestion('Quality?', ['Bad', 'Good']),
       { type: 'score', instructions: 'Quality?', criteria: ['Bad', 'Good'] },
     );
+  });
+
+  it('extracts noul and choice answer formats cleanly', () => {
+    assert.equal(readNoulScore({ type: 'noul', noul: 0.98, confidence: 0.98 }), 0.98);
+    assert.equal(readNoulScore({ score: 0.42 }), 0.42);
+    assert.equal(readNoulScore(null), null);
+
+    assert.deepEqual(
+      readChoiceAnswer({
+        type: 'choice',
+        choice: 'approve',
+        confidence: 0.97,
+        probabilities: { approve: 0.97, reject: 0.02, unrelated: 0.01 },
+      }),
+      { choice: 'approve', confidence: 0.97, probabilities: { approve: 0.97, reject: 0.02, unrelated: 0.01 } },
+    );
+    assert.deepEqual(
+      readChoiceAnswer({ choice: 'b', scores: { a: 0.1, b: 0.9 } }),
+      { choice: 'b', confidence: 0.9, probabilities: { a: 0.1, b: 0.9 } },
+    );
+
+    assert.deepEqual(
+      readScoreAnswer({
+        type: 'score',
+        score: 2.84,
+        confidence: 0.82,
+        probabilities: { 0: 0.01, 1: 0.01, 2: 0.13, 3: 0.85 },
+      }),
+      { score: 2.84, confidence: 0.82, probabilities: { 0: 0.01, 1: 0.01, 2: 0.13, 3: 0.85 } },
+    );
+    assert.deepEqual(readScoreAnswer(null), { score: null, confidence: null, probabilities: {} });
   });
 });
 

@@ -56,6 +56,12 @@ test('the contracts map onto every gateway setting, and the turn loop keeps each
   assert.equal(resolved.loopGuard.semanticNudge, g.semantic_nudge_threshold);
   assert.equal(resolved.loopGuard.semanticTerminate, g.semantic_terminate_threshold);
   assert.equal(resolved.loopGuard.synthesize, true);
+  assert.deepEqual(resolved.semanticGuard, {
+    enabled: g.semantic_guard_enabled,
+    checkEvery: g.semantic_guard_check_every,
+    nudgeMin: g.semantic_guard_nudge_min,
+    terminateMin: g.semantic_guard_terminate_min,
+  });
   for (const key of ['verbatim_chars', 'digest_target_chars', 'digest_max_chars', 'store_ttl_days', 'arg_chars', 'terminal_arg_chars']) {
     assert.equal(resolved.toolRecord[key], contracts.tools.record[key], key);
   }

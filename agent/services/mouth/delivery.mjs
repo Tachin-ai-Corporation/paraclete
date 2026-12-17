@@ -19,6 +19,7 @@ import { threadKeyFor } from '../../context/thread-ledger.mjs';
 import { stripArtifactFooter } from '../../work/deliverable.mjs';
 import { RUNNING_STATUSES } from '../../work/work-transitions.mjs';
 import { UndeliverableError } from './outbound.mjs';
+import { POLICY_GATE_FALLBACK_PREFIX } from './policy-gate.mjs';
 
 /** Work still under way: there is nothing to say about it yet, whatever its delivery_status. */
 export const IN_PROGRESS_STATUSES = Object.freeze(['pending', 'planned', 'queued', ...RUNNING_STATUSES]);
@@ -180,13 +181,14 @@ export function contentDigest(env) {
  * @param {Function} deps.voice        from voice.mjs
  * @param {Function} deps.voicingTail  ({ address, envelope }) => Promise<string> (voicing-context.mjs, bound)
  * @param {Function} deps.appendTurn   (turn: {threadKey, turnId, role, text, channelMeta}) => Promise<boolean>
+ * @param {object}   [deps.policyGate] optional Decision2 policy gate from policy-gate.mjs
  * @param {object}   [deps.retry]      contracts.delivery
  * @param {Function} [deps.log]        (level, message, fields) logger
  * @param {Function} [deps.now]        clock in milliseconds (injectable for tests)
  * @returns {{pass: () => Promise<{delivered: number, failed: number, waiting: number}>}}
  */
 export function createDelivery({
-  db, collections, outbound, voice, voicingTail, appendTurn, retry = DEFAULT_RETRY, log = () => {}, now = Date.now,
+  db, collections, outbound, voice, voicingTail, appendTurn, policyGate = null, retry = DEFAULT_RETRY, log = () => {}, now = Date.now,
 }) {
   const path = (id) => `${collections.work}/${id}`;
   const said = new Map(); // envelope id -> contentDigest of what was delivered
@@ -250,16 +252,24 @@ export function createDelivery({
       });
 
     if (voiced.action === 'deliver') {
+      let textToSend = voiced.text;
+      if (policyGate && typeof policyGate.check === 'function') {
+        const gate = await policyGate.check({ text: textToSend, envelope: env, address: addr });
+        if (gate?.action === 'block') {
+          log('WARN', 'outbound blocked by mouth policy gate', { envelope: env.id, violations: gate.violations });
+          textToSend = `${POLICY_GATE_FALLBACK_PREFIX} (${(gate.violations || []).join(', ')}). Please review the mission output in the dashboard.`;
+        }
+      }
       // Keyed by the envelope and what it says: a delivery retried after a crash is posted once.
-      const ok = await outbound.send(addr, voiced.text, {
+      const ok = await outbound.send(addr, textToSend, {
         mentions: mentionsFor(env, addr), attachments: attachmentsOf(env), key: `delivery:${env.id}:${digest}`,
       });
       if (!ok) throw new Error(`the ${addr.channel} channel refused the message`);
       remember(env.id, digest);
-      await recordInLedger(env, addr, voiced.text);
+      await recordInLedger(env, addr, textToSend);
       log('INFO', 'delivered', {
         envelope: env.id, channel: addr.channel, status: env.status, intent: env.intent || '', voiced: voiced.voiced,
-        chars: voiced.text.length,
+        chars: textToSend.length,
       });
     } else {
       remember(env.id, digest);
