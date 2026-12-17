@@ -439,4 +439,62 @@ describe('support-inbox', () => {
     assert.match(sentParsed.warnings[0], /SENT folder/);
     assert.match(sentParsed.warnings[0], /Each email/);
   });
+
+  test('classifies DMARC-rewritten voicemail relays as unanswered external callback work while keeping missed calls automated', async () => {
+    const dir = scratch();
+    const threadsData = {
+      't-voicemail': [
+        makeRawMsg({
+          id: 'm-vm-1',
+          threadId: 't-voicemail',
+          from: "'Google Voice' via support <support@example.com>",
+          to: 'staff@example.com',
+          xOriginalSender: 'voice-noreply@example.net',
+          subject: 'New voicemail from (555) 234-5678',
+          hoursAgo: 1,
+          text: 'Transcript: Hi, please call me back about my lab kit.',
+          precedence: 'list',
+          listId: '<support.example.com>',
+          mailingList: 'list support@example.com; contact support+owners@example.com',
+        }),
+      ],
+      't-missed': [
+        makeRawMsg({
+          id: 'm-miss-1',
+          threadId: 't-missed',
+          from: "'Google Voice' via support <support@example.com>",
+          to: 'staff@example.com',
+          xOriginalSender: 'voice-noreply@example.net',
+          subject: 'New missed call from (555) 123-4567.',
+          hoursAgo: 1,
+          text: 'You missed a call from (555) 123-4567.',
+          precedence: 'list',
+          listId: '<support.example.com>',
+          mailingList: 'list support@example.com; contact support+owners@example.com',
+        }),
+      ],
+    };
+    const google = fakeGoogle([
+      ['GET', '/gmail/v1/users/me/settings/sendAs', () => json({
+        sendAs: [
+          { sendAsEmail: 'agent@example.com', isPrimary: true, verificationStatus: 'accepted' },
+          { sendAsEmail: 'support@example.com', isPrimary: false, verificationStatus: 'accepted' },
+        ],
+      })],
+      ['GET', '/gmail/v1/users/me/threads', () => json({ threads: Object.keys(threadsData).map((id) => ({ id })), resultSizeEstimate: 2 })],
+      ['GET', /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/, (call, m) => json({ id: m[1], messages: threadsData[m[1]] })],
+    ]);
+    const gmail = createGmailClient({ instance: INSTANCE, fetch: google.fetch, getDwdToken: fakeTokens() });
+
+    const scan = await capture((stdout, stderr) => supportInbox.main(
+      ['scan', '--intake', 'support@example.com', '--include-automated', '--json'],
+      { stdout, stderr, gmail, snapshotFile: join(dir, 'snap-vm.json'), ledgerFile: join(dir, 'ledger.json'), now: () => NOW },
+    ));
+    assert.equal(scan.code, 0, scan.err);
+    const out = JSON.parse(scan.out);
+    const byId = Object.fromEntries(out.threads.map((t) => [t.threadId, t]));
+    assert.equal(byId['t-voicemail'].state, 'unanswered');
+    assert.equal(byId['t-voicemail'].requesterEmail, 'voice-noreply@example.net');
+    assert.equal(byId['t-missed'].state, 'automated');
+  });
 });

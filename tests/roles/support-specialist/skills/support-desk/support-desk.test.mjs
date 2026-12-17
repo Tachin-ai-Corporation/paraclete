@@ -141,6 +141,22 @@ describe('support-desk skill CLIs', () => {
                   createdAt: '2026-12-10T10:00:00Z',
                 },
                 {
+                  id: 'tkt_quar_missed',
+                  ticketNumber: 'TKT-1029',
+                  status: 'spam_quarantine',
+                  subject: 'New missed call from (555) 123-4567.',
+                  requester: { email: 'voice-noreply@example.net' },
+                  createdAt: '2026-12-10T10:30:00Z',
+                },
+                {
+                  id: 'tkt_quar_vm',
+                  ticketNumber: 'TKT-1034',
+                  status: 'spam_quarantine',
+                  subject: 'New voicemail from (555) 234-5678',
+                  requester: { email: 'voice-noreply@example.net' },
+                  createdAt: '2026-12-10T11:30:00Z',
+                },
+                {
                   id: 'tkt_quar_relay',
                   ticketNumber: 'TKT-1033',
                   status: 'spam_quarantine',
@@ -189,7 +205,7 @@ describe('support-desk skill CLIs', () => {
       assert.equal(out.policiesCount, 1);
       assert.equal(out.agingWaitingTickets.length, 1);
       assert.equal(out.agingWaitingTickets[0].ticketNumber, 'TKT-1025');
-      assert.deepEqual(out.recentQuarantinedTickets.map((t) => t.ticketNumber), ['TKT-1033']);
+      assert.deepEqual(out.recentQuarantinedTickets.map((t) => t.ticketNumber), ['TKT-1034', 'TKT-1033']);
       assert.equal(out.inboxCheck.scannedThreads, 3);
       assert.deepEqual(out.inboxCheck.unsyncedExternalThreads.map((t) => t.threadId), ['thr_unsynced']);
       assert.equal(out.quietQueue, false);

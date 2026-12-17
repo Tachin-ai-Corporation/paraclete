@@ -229,8 +229,12 @@ export async function main(argv, deps = {}) {
       });
       const quarantineWindowMs = args.days * 24 * 3_600_000;
       const recentQuarantinedTickets = quarantineTickets.filter((t) => {
+        const subj = String(t.subject || '').trim();
+        const isActionableVoicemail = /\b(?:voicemail|voice\s+message|text\s+message)\b/i.test(subj) && !/\bmissed\s+call\b/i.test(subj);
         const sender = String(t.requester?.email || '').trim().toLowerCase();
-        if (sender && AUTOMATED_QUARANTINE_SENDER.test(sender)) return false;
+        if (!isActionableVoicemail && (/\bmissed\s+call\b/i.test(subj) || (sender && AUTOMATED_QUARANTINE_SENDER.test(sender)))) {
+          return false;
+        }
         const createdMs = Date.parse(t.createdAt || t.lastMessageAt || '');
         return Number.isFinite(createdMs) ? (nowMs - createdMs) <= quarantineWindowMs : true;
       });
