@@ -136,3 +136,24 @@ test('loadContracts names every problem, and an unreadable file', () => {
 test('contracts.json sits next to its loader', () => {
   assert.match(CONTRACTS_PATH.replace(/\\/g, '/'), /\/config\/contracts\.json$/);
 });
+
+test('brain multi-mission concurrency bounds are validated', () => {
+  const c = real();
+  c.brain.max_concurrent_missions = 0;
+  assert.ok(validateContracts(c).some((p) => p.includes('brain.max_concurrent_missions')));
+
+  const d = real();
+  d.brain.max_concurrent_missions = 3;
+  d.brain.interactive_reserved_slots = 3;
+  assert.ok(validateContracts(d).some((p) => p.includes('brain.interactive_reserved_slots')));
+
+  const single = real();
+  single.brain.max_concurrent_missions = 1;
+  single.brain.interactive_reserved_slots = 1;
+  assert.ok(validateContracts(single).some((p) => p.includes('brain.interactive_reserved_slots')));
+
+  const okSingle = real();
+  okSingle.brain.max_concurrent_missions = 1;
+  okSingle.brain.interactive_reserved_slots = 0;
+  assert.deepEqual(validateContracts(okSingle), []);
+});

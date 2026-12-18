@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   createArtifactManager,
+  MAX_PROJECT_MANIFEST_FILES,
   motorWorkspaceSweepPlan,
   renderWorkspaceExcludes,
   resolveCommitAssets,
@@ -368,5 +369,45 @@ describe('createArtifactManager', () => {
     assert.equal(await manager.publish(null), null);
     assert.equal(await manager.publish({ id: 'w-9', type: 'T', project_id: 'p' }), null);
     assert.equal(await manager.publish({ id: 'w-9', type: 'M' }), null);
+  });
+
+  test('initWorkspace skips sweeping shared motor scratch when sweepWorkspace is false', async () => {
+    const { manager, dataRoot } = harness();
+    const workspace = join(dataRoot, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, 'in-flight.tmp'), 'busy');
+    await manager.initWorkspace('w-nosweep', { sweepWorkspace: false });
+    assert.equal(existsSync(join(workspace, 'in-flight.tmp')), true);
+    await manager.initWorkspace('w-sweep');
+    assert.equal(existsSync(join(workspace, 'in-flight.tmp')), false);
+  });
+
+  test('publish caps project.context.artifacts.files and serializes concurrent publishes to the same repo', async () => {
+    const projects = { sharedproj: { name: 'Shared' } };
+    const { manager, dataRoot } = harness({ projects, fileStore: false });
+    await manager.initWorkspace('w-big', { projectId: 'sharedproj' });
+    const treeBig = join(dataRoot, 'missions', 'w-big');
+    for (let i = 0; i < MAX_PROJECT_MANIFEST_FILES + 12; i++) {
+      writeFileSync(join(treeBig, `artifact-${String(i).padStart(3, '0')}.txt`), `body-${i}`);
+    }
+    const manifest = await manager.publish({ id: 'w-big', type: 'M', project_id: 'sharedproj', title: 'Many files' });
+    assert.equal(manifest.files.length, MAX_PROJECT_MANIFEST_FILES + 12);
+    const saved = projects.sharedproj.context.artifacts;
+    assert.equal(saved.files.length, MAX_PROJECT_MANIFEST_FILES);
+    assert.equal(saved.total_files, MAX_PROJECT_MANIFEST_FILES + 12);
+    assert.equal(saved.truncated, true);
+
+    await Promise.all([
+      manager.initWorkspace('w-conc-a', { projectId: 'sharedproj', sweepWorkspace: false }),
+      manager.initWorkspace('w-conc-b', { projectId: 'sharedproj', sweepWorkspace: false }),
+    ]);
+    writeFileSync(join(dataRoot, 'missions', 'w-conc-a', 'only-a.txt'), 'a');
+    writeFileSync(join(dataRoot, 'missions', 'w-conc-b', 'only-b.txt'), 'b');
+    const [mA, mB] = await Promise.all([
+      manager.publish({ id: 'w-conc-a', type: 'M', project_id: 'sharedproj', title: 'Conc A' }),
+      manager.publish({ id: 'w-conc-b', type: 'M', project_id: 'sharedproj', title: 'Conc B' }),
+    ]);
+    assert.ok(mA && mA.commit, 'first concurrent publish landed');
+    assert.ok(mB && mB.commit, 'second concurrent publish serialized cleanly and landed');
   });
 });

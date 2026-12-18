@@ -19,6 +19,8 @@ const WORKSPACE_EXCLUDE_MARKER = '# --- paraclete: mission scratch (inputs + boo
 
 /** At most this many changed files are exported as dashboard downloads per mission. */
 const MAX_EXPORT_FILES = 20;
+/** Maximum file entries retained on `project.context.artifacts.files` in Firestore (prevents 1 MiB bloat). */
+export const MAX_PROJECT_MANIFEST_FILES = 50;
 
 /** A mission id becomes a directory name and a branch name, so it is one plain path segment. */
 const MISSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -198,6 +200,20 @@ export function createArtifactManager(deps) {
   const { missionsRoot, workspaceDir, author } = config;
   const mainBranch = gitStore.defaultBranch;
   const log = deps.logger || ((level, msg) => console.log(`[artifacts] ${level}: ${msg}`));
+  const repoLocks = new Map();
+
+  /** Serializes critical publish sections targeting the same project repository. */
+  async function withRepoLock(repoId, fn) {
+    const prev = repoLocks.get(repoId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    repoLocks.set(repoId, tail);
+    try {
+      return await run;
+    } finally {
+      if (repoLocks.get(repoId) === tail) repoLocks.delete(repoId);
+    }
+  }
 
   /** A mission's working tree. Refuses an id that is not one plain path segment. */
   function missionDir(envelopeId) {
@@ -243,10 +259,10 @@ export function createArtifactManager(deps) {
    * skips git.
    *
    * @param {string} envelopeId
-   * @param {{projectId?: string, envelope?: object}} [opts]
+   * @param {{projectId?: string, envelope?: object, sweepWorkspace?: boolean}} [opts]
    */
   async function initWorkspace(envelopeId, opts = {}) {
-    await sweepMotorWorkspace(workspaceDir, log);
+    if (opts.sweepWorkspace !== false) await sweepMotorWorkspace(workspaceDir, log);
     let sharedDir;
     try {
       sharedDir = missionDir(envelopeId);
@@ -403,92 +419,102 @@ export function createArtifactManager(deps) {
         return null;
       }
 
-      const mainBefore = (await gitStore.readRef(repoId, mainBranch))?.sha || null;
-      const projects = getProjects();
-      const project = projects[envelope.project_id];
-      const mergeResult = await gitStore.mergeBranch(repoId, branch, mainBranch, resolveMergePolicy(project), author.name);
+      return await withRepoLock(repoId, async () => {
+        const mainBefore = (await gitStore.readRef(repoId, mainBranch))?.sha || null;
+        const projects = getProjects();
+        const project = projects[envelope.project_id];
+        const mergeResult = await gitStore.mergeBranch(repoId, branch, mainBranch, resolveMergePolicy(project), author.name);
 
-      if (mergeResult.status === 'AWAITING_APPROVAL') {
-        log('INFO', `Git: merge ${branch} -> ${mainBranch} requires approval (gated policy)`);
-        envelope.context = envelope.context || {};
-        envelope.context.pending_merge = {
-          repoId,
-          sourceBranch: branch,
-          targetBranch: mainBranch,
-          missionSha: commitResult.sha,
-          mainBefore,
-          parkedAt: new Date().toISOString(),
-        };
-        return null;
-      }
-      if (mergeResult.status !== 'merged') {
-        const conflicts = mergeResult.conflicts || [];
-        log('WARN', `Git: merge ${branch} -> ${mainBranch} returned ${mergeResult.status}`
-          + (conflicts.length ? `; conflicting files: ${conflicts.join(', ')}` : '')
-          + ' (the mission work is committed on its branch but NOT merged)');
-        // Recorded on the envelope so the failure is visible and queryable, not swallowed.
-        envelope.context = envelope.context || {};
-        envelope.context.merge_failed = {
-          status: mergeResult.status,
-          reason: mergeResult.reason || null,
-          conflicts,
-          branch,
-          at: new Date().toISOString(),
-        };
-        return null;
-      }
-      log('INFO', `Git: merged ${branch} -> ${mainBranch} (sha: ${mergeResult.sha?.slice(0, 8)})`);
+        if (mergeResult.status === 'AWAITING_APPROVAL') {
+          log('INFO', `Git: merge ${branch} -> ${mainBranch} requires approval (gated policy)`);
+          envelope.context = envelope.context || {};
+          envelope.context.pending_merge = {
+            repoId,
+            sourceBranch: branch,
+            targetBranch: mainBranch,
+            missionSha: commitResult.sha,
+            mainBefore,
+            parkedAt: new Date().toISOString(),
+          };
+          return null;
+        }
+        if (mergeResult.status !== 'merged') {
+          const conflicts = mergeResult.conflicts || [];
+          log('WARN', `Git: merge ${branch} -> ${mainBranch} returned ${mergeResult.status}`
+            + (conflicts.length ? `; conflicting files: ${conflicts.join(', ')}` : '')
+            + ' (the mission work is committed on its branch but NOT merged)');
+          // Recorded on the envelope so the failure is visible and queryable, not swallowed.
+          envelope.context = envelope.context || {};
+          envelope.context.merge_failed = {
+            status: mergeResult.status,
+            reason: mergeResult.reason || null,
+            conflicts,
+            branch,
+            at: new Date().toISOString(),
+          };
+          return null;
+        }
+        log('INFO', `Git: merged ${branch} -> ${mainBranch} (sha: ${mergeResult.sha?.slice(0, 8)})`);
 
-      let changedPaths;
-      try {
-        changedPaths = await changedPathsBetween(repoId, mainBefore, mergeResult.sha);
-      } catch (e) {
-        log('WARN', `Changed-path computation failed, using empty list: ${e.message}`);
-        changedPaths = [];
-      }
-      const gitManifest = await gitStore.buildManifest(repoId, mainBranch, changedPaths, { summary: title });
-
-      if (fileStore && envelope.source_channel === 'dashboard' && changedPaths.length > 0) {
+        let changedPaths;
         try {
-          if (changedPaths.length > MAX_EXPORT_FILES) {
-            log('WARN', `Attachment export capped at ${MAX_EXPORT_FILES} of ${changedPaths.length} changed files`);
+          changedPaths = await changedPathsBetween(repoId, mainBefore, mergeResult.sha);
+        } catch (e) {
+          log('WARN', `Changed-path computation failed, using empty list: ${e.message}`);
+          changedPaths = [];
+        }
+        const gitManifest = await gitStore.buildManifest(repoId, mainBranch, changedPaths, { summary: title });
+
+        if (fileStore && envelope.source_channel === 'dashboard' && changedPaths.length > 0) {
+          try {
+            if (changedPaths.length > MAX_EXPORT_FILES) {
+              log('WARN', `Attachment export capped at ${MAX_EXPORT_FILES} of ${changedPaths.length} changed files`);
+            }
+            const exportPaths = changedPaths.slice(0, MAX_EXPORT_FILES).map((p) => join(sharedDir, p));
+            const attachments = await fileStore.uploadOutgoing(envelope.id, exportPaths);
+            if (attachments.length > 0) {
+              envelope.context = envelope.context || {};
+              envelope.context.attachments_export = attachments.map(({ name, size, gcsPath, contentType }) => ({ name, size, gcsPath, contentType }));
+              log('INFO', `Uploaded ${attachments.length} attachment(s) for dashboard delivery`);
+              // The same `files` records file-share writes, so the mission's downloads list every file
+              // that went out, whichever way it went.
+              await recordOutgoing(db, {
+                missionId: envelope.id, files: attachments, source: 'artifact', createdBy: author.email, log,
+              });
+            }
+          } catch (e) {
+            log('WARN', `Dashboard attachments upload failed: ${e.message}`);
           }
-          const exportPaths = changedPaths.slice(0, MAX_EXPORT_FILES).map((p) => join(sharedDir, p));
-          const attachments = await fileStore.uploadOutgoing(envelope.id, exportPaths);
-          if (attachments.length > 0) {
-            envelope.context = envelope.context || {};
-            envelope.context.attachments_export = attachments.map(({ name, size, gcsPath, contentType }) => ({ name, size, gcsPath, contentType }));
-            log('INFO', `Uploaded ${attachments.length} attachment(s) for dashboard delivery`);
-            // The same `files` records file-share writes, so the mission's downloads list every file
-            // that went out, whichever way it went.
-            await recordOutgoing(db, {
-              missionId: envelope.id, files: attachments, source: 'artifact', createdBy: author.email, log,
+        }
+
+        envelope.context = envelope.context || {};
+        envelope.context.artifacts = gitManifest;
+
+        if (project) {
+          const projectManifest = gitManifest.files.length > MAX_PROJECT_MANIFEST_FILES
+            ? {
+                ...gitManifest,
+                total_files: gitManifest.files.length,
+                truncated: true,
+                files: gitManifest.files.slice(-MAX_PROJECT_MANIFEST_FILES),
+              }
+            : gitManifest;
+          project.context = project.context || {};
+          project.context.artifacts = projectManifest;
+          projects[envelope.project_id] = project;
+          try {
+            const updated = await db.patch(`${COLLECTIONS.projects}/${envelope.project_id}`, ['context'], {
+              context: { mapValue: { fields: firestoreEncode(project.context) } },
             });
+            if (!updated) log('WARN', `Failed to update project artifacts context for ${envelope.project_id}`);
+          } catch (e) {
+            log('WARN', `Failed to update project artifacts context: ${e.message}`);
           }
-        } catch (e) {
-          log('WARN', `Dashboard attachments upload failed: ${e.message}`);
         }
-      }
 
-      envelope.context = envelope.context || {};
-      envelope.context.artifacts = gitManifest;
-
-      if (project) {
-        project.context = project.context || {};
-        project.context.artifacts = gitManifest;
-        projects[envelope.project_id] = project;
-        try {
-          const updated = await db.patch(`${COLLECTIONS.projects}/${envelope.project_id}`, ['context'], {
-            context: { mapValue: { fields: firestoreEncode(project.context) } },
-          });
-          if (!updated) log('WARN', `Failed to update project artifacts context for ${envelope.project_id}`);
-        } catch (e) {
-          log('WARN', `Failed to update project artifacts context: ${e.message}`);
-        }
-      }
-
-      log('INFO', `Published git artifacts for mission ${envelope.id} (${changedPaths.length} changed files)`);
-      return gitManifest;
+        log('INFO', `Published git artifacts for mission ${envelope.id} (${changedPaths.length} changed files)`);
+        return gitManifest;
+      });
     } catch (e) {
       log('WARN', `publish failed: ${e.message}`);
       return null;

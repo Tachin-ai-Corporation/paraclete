@@ -148,7 +148,10 @@
     "_transition_guard_comment": "Every envelope status change goes through agent/work/work-transitions.mjs. enforce refuses an illegal change; observe only logs it.",
     "transition_guard": "enforce",
     "_parallel_comment": "Upper bound on independent checkpoint tasks executed concurrently after clearing agent/work/parallel-safety.mjs.",
-    "max_parallel_tasks": 3
+    "max_parallel_tasks": 3,
+    "_concurrency_comment": "Upper bound on independent missions executed concurrently after clearing agent/work/mission-concurrency.mjs conflict fences, plus slots reserved exclusively for interactive human requests so background/automated bursts never starve live humans.",
+    "max_concurrent_missions": 3,
+    "interactive_reserved_slots": 1
   },
   "archival": {
     "_comment": "The periodic sweep (agent/work/archival.mjs). A timed wait is never cancelled before its resume time; waiting_timeout_hours applies only to waits without one, and must exceed brain.wait_max_minutes.",

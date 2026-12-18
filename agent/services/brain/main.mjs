@@ -319,10 +319,21 @@ export function buildBrain(runtime, deps = {}) {
   }
 
   const missionContext = createMissionContext({ store, vertexText, settings, missionDir, log });
+  let runnerWaker = null;
+  let running = false;
+  const wakers = new Set();
+  let loops = [];
+  let archiveTimer = null;
+  let beatFn = null;
   const runner = createEnvelopeRunner({
     store, gateway, callAgent, enforceSchema, executor, completion, memory, memoryFiles, missionContext,
     projects, processes, artifacts, responsibilities, decisions: vertexDecisions, writeStatusUpdate: notifier.writeStatusUpdate,
-    addressFor, capabilityMap: () => capMap, refreshCapabilities, planSkill, settings, log, clock,
+    addressFor, capabilityMap: () => capMap, refreshCapabilities, planSkill,
+    onSlotFree: () => {
+      if (running && beatFn) beatFn();
+      if (runnerWaker) runnerWaker();
+    },
+    settings, log, clock,
   });
   const handlers = createIntakeHandlers({
     db, store, generateTitle: (text, type) => vertexText.generateTitle(text, type), memory, projects,
@@ -375,6 +386,7 @@ export function buildBrain(runtime, deps = {}) {
       log('WARN', 'health file could not be written', { path: healthFile, error: err.message });
     }
   }
+  beatFn = beat;
 
   async function refreshEffort() {
     if (clock() - effort.checkedAt < EFFORT_REFRESH_MS) return;
@@ -421,10 +433,11 @@ export function buildBrain(runtime, deps = {}) {
     return settings.pollIntervalMs;
   }
 
-  /** One runner pass. Returns the delay until the next: short after a mission, the poll otherwise. */
+  /** One runner pass: dispatches eligible concurrent missions without blocking the poll loop. */
   async function tickRunner() {
-    const ran = await runner.tick();
-    return ran ? 100 : settings.pollIntervalMs;
+    const launched = await runner.dispatch();
+    if (launched.length > 0) beat();
+    return launched.length > 0 ? 100 : settings.pollIntervalMs;
   }
 
   /** The archival sweep, and the thread-turn retention riding its cadence. */
@@ -437,18 +450,21 @@ export function buildBrain(runtime, deps = {}) {
     }
   }
 
-  let running = false;
-  const wakers = new Set();
-  let loops = [];
-  let archiveTimer = null;
-  function sleep(ms) {
+  function sleep(ms, { isRunner = false } = {}) {
     return new Promise((resolve) => {
       const timer = setTimeout(done, ms);
-      function done() { clearTimeout(timer); wakers.delete(done); resolve(); }
+      function done() {
+        clearTimeout(timer);
+        wakers.delete(done);
+        if (runnerWaker === done) runnerWaker = null;
+        resolve();
+      }
       wakers.add(done);
+      if (isRunner) runnerWaker = done;
     });
   }
   async function loop(name, tick, errorDelay) {
+    const isRunner = name === 'runner';
     while (running) {
       let delay;
       try {
@@ -457,7 +473,7 @@ export function buildBrain(runtime, deps = {}) {
         log('ERROR', `${name} loop error`, { error: err.message });
         delay = errorDelay;
       }
-      if (running) await sleep(delay);
+      if (running) await sleep(delay, { isRunner });
     }
   }
 
@@ -484,6 +500,7 @@ export function buildBrain(runtime, deps = {}) {
     if (archiveTimer) clearInterval(archiveTimer);
     for (const wake of [...wakers]) wake();
     await Promise.all(loops);
+    await runner.drain();
   }
 
   return {

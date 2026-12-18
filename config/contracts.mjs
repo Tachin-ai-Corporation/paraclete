@@ -58,6 +58,19 @@ export function validateContracts(c) {
   need(['enforce', 'observe'].includes(c.brain.transition_guard), "brain.transition_guard must be 'enforce' or 'observe'");
   need(Number.isInteger(c.brain.max_parallel_tasks) && c.brain.max_parallel_tasks >= 1,
     'brain.max_parallel_tasks must be a positive integer');
+  if (c.brain.max_concurrent_missions !== undefined) {
+    need(Number.isInteger(c.brain.max_concurrent_missions) && c.brain.max_concurrent_missions >= 1 && c.brain.max_concurrent_missions <= 8,
+      'brain.max_concurrent_missions must be an integer between 1 and 8');
+  }
+  if (c.brain.interactive_reserved_slots !== undefined) {
+    const maxConc = Number.isInteger(c.brain.max_concurrent_missions) ? c.brain.max_concurrent_missions : 3;
+    need(Number.isInteger(c.brain.interactive_reserved_slots)
+      && c.brain.interactive_reserved_slots >= 0
+      && (maxConc === 1
+        ? c.brain.interactive_reserved_slots === 0
+        : c.brain.interactive_reserved_slots < maxConc),
+    'brain.interactive_reserved_slots must be a non-negative integer strictly less than brain.max_concurrent_missions (0 when max_concurrent_missions is 1)');
+  }
 
   for (const key of ['output_chars', 'output_head_chars', 'output_tail_chars', 'timeout_ms', 'max_buffer_bytes']) {
     need(isPositive(c.tools[key]), `tools.${key} must be positive`);

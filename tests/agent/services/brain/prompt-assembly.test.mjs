@@ -7,8 +7,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  CLASSIFICATION_GUIDANCE, analyzeRequest, capabilityMap, classifyBlocks, cortexSystem, cortexUser, decideBlocks,
-  decideDeltaBlocks, decidePayload, planInstruction, readSkills, respondComposeBlocks, singleCheckpointInstruction, splitEnvelope,
+  CLASSIFICATION_GUIDANCE, analyzeRequest, capabilityMap, classifyBlocks, compactProjectContext, cortexSystem,
+  cortexUser, decideBlocks, decideDeltaBlocks, decidePayload, planInstruction, readSkills,
+  respondComposeBlocks, singleCheckpointInstruction, splitEnvelope,
 } from '../../../../agent/services/brain/prompt-assembly.mjs';
 import { REPO_ROOT } from './harness.mjs';
 
@@ -219,4 +220,47 @@ test('plan requests carry the plan-structuring skill; a single checkpoint re-pla
   assert.match(one, /every one needs a task/);
   assert.ok(one.indexOf('## Known Resources') < one.indexOf('## Tasks that were tried'), 'the ids sit right before the tried tasks');
   assert.match(one, /EXACTLY ONE checkpoint/);
+});
+
+test('compactProjectContext strips blob_sha bloat and summarizes artifacts while preserving non-artifact context and avoiding duplicate playbook narratives', () => {
+  const bloatedFiles = Array.from({ length: 120 }, (_, i) => ({
+    path: `report-${i + 1}.md`,
+    size: 500 + i,
+    blob_sha: 'f'.repeat(40),
+  }));
+  const project = {
+    id: 'general',
+    name: 'General',
+    status: 'active',
+    description: 'General work',
+    context: {
+      drive_folder: { kind: 'drive_folder', ref: 'folder-abc', name: 'Workspace' },
+      required_processes: ['p-review'],
+      artifacts: { kind: 'artifact_manifest', repo: 'general', branch: 'main', commit: 'a'.repeat(40), files: bloatedFiles },
+    },
+  };
+  const compact = compactProjectContext(project.context);
+  assert.deepEqual(compact.drive_folder, project.context.drive_folder);
+  assert.deepEqual(compact.required_processes, ['p-review']);
+  assert.equal(compact.artifacts.total_files, 120);
+  assert.equal(compact.artifacts.recent_files.length, 20);
+  assert.equal(compact.artifacts.omitted_files, 100);
+  assert.doesNotMatch(JSON.stringify(compact), /blob_sha/);
+
+  const processes = {
+    'p-review': { id: 'p-review', name: 'Review', description: 'Review docs', narrative: 'LONG NARRATIVE ONLY SENT ONCE', intent_keywords: ['review'] },
+  };
+  const sys = cortexSystem({ projects: { general: project }, processes });
+  assert.doesNotMatch(sys[0], /blob_sha/);
+  assert.match(sys[0], /LONG NARRATIVE ONLY SENT ONCE/);
+
+  const cls = classifyBlocks({ inbound: { text: 'hi', source: 'dashboard', source_meta: {} }, projects: { general: project }, processes });
+  assert.doesNotMatch(cls[0].text, /blob_sha/);
+
+  const payload = decidePayload({ envelope: envelope(), project, processes });
+  const dec = decideBlocks(payload);
+  assert.doesNotMatch(dec[0].text + dec[1].text, /blob_sha/);
+  assert.doesNotMatch(dec[0].text, /LONG NARRATIVE ONLY SENT ONCE/, 'narrative is not duplicated inside decide boot block');
+  assert.match(dec[0].text, /p-review/);
+  assert.match(dec[0].text, /intent_keywords/);
 });
