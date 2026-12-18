@@ -23,9 +23,6 @@ that resolves it. Delete an item in the commit that resolves it.
   `introspection.mjs`; `instancePaths()` in `agent/cli/cli-runtime.mjs` repeats the paths
   `service-runtime.mjs` builds (a shared builder could live in `config/instance.mjs`); the Core Memory
   fetch limit of 300 is a constant in two places. Fold each into its single home when touched next.
-- **A long-running mission versus the active timeout.** Archival cancels a mission active for more
-  than `archival.active_timeout_hours`. A mission waiting for the runner that long (the brain runs one
-  at a time) could be cancelled. Unlikely; revisit if missions queue for hours.
 - **Retiring a playbook.** Retiring an agent-written override brings the installed playbook back, and an
   installed playbook cannot be retired. Decide whether that is the intent.
 
