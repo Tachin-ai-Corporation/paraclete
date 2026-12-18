@@ -103,10 +103,58 @@ export function capabilityMap(skills) {
 
 // ---- System blocks ----
 
+/**
+ * Summarizes a project's `context` object for planning prompts: keeps every non-artifact entry
+ * verbatim and bounds `artifacts.files` (dropping per-file blob_sha hashes while announcing any
+ * omitted count) so large git manifests never flood context windows or Firestore projections.
+ *
+ * @param {object} [context]
+ * @param {object} [opts]
+ * @param {number} [opts.maxArtifactFiles=20]
+ * @returns {object}
+ */
+export function compactProjectContext(context, { maxArtifactFiles = 20 } = {}) {
+  if (!context || typeof context !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(context)) {
+    if (k !== 'artifacts') out[k] = v;
+  }
+  const art = context.artifacts;
+  if (art && typeof art === 'object') {
+    if (Array.isArray(art.files)) {
+      const total = Math.max(Number(art.total_files) || 0, art.files.length);
+      const slice = maxArtifactFiles > 0 ? art.files.slice(-maxArtifactFiles) : [];
+      const recentFiles = slice.map((f) => {
+        if (typeof f === 'string') return f;
+        if (!f || typeof f !== 'object') return String(f ?? '');
+        return f.path || f.name || f.driveId || '(unnamed)';
+      });
+      const omitted = Math.max(0, total - recentFiles.length);
+      out.artifacts = {
+        ...(art.kind ? { kind: art.kind } : {}),
+        ...(art.repo ? { repo: art.repo } : {}),
+        ...(art.branch ? { branch: art.branch } : {}),
+        ...(art.commit ? { commit: String(art.commit).slice(0, 12) } : {}),
+        ...(art.summary ? { summary: art.summary } : {}),
+        ...(art.drive_url ? { drive_url: art.drive_url } : {}),
+        total_files: total,
+        recent_files: recentFiles,
+        ...(omitted > 0 ? {
+          omitted_files: omitted,
+          note: `${omitted} more file(s) omitted; inspect the project workspace or Drive folder for the full list`,
+        } : {}),
+      };
+    } else {
+      out.artifacts = art;
+    }
+  }
+  return out;
+}
+
 /** The projects as the cortex's registry: what each holds, never its team or its channel. */
 export function projectRegistry(projects) {
   return Object.values(projects || {}).map((p) => ({
-    id: p.id, name: p.name, status: p.status, description: p.description, context: p.context || {},
+    id: p.id, name: p.name, status: p.status, description: p.description, context: compactProjectContext(p.context),
   }));
 }
 
@@ -208,7 +256,12 @@ export function classifyBlocks(p) {
     } : {}),
     ...(projects.length ? {
       project_registry: projects.map((x) => {
-        const entry = { id: x.id, name: x.name, description: x.description, context_summary: JSON.stringify(x.context || {}) };
+        const entry = {
+          id: x.id,
+          name: x.name,
+          description: x.description,
+          context_summary: JSON.stringify(compactProjectContext(x.context)),
+        };
         const rp = x.required_processes || x.context?.required_processes;
         if (Array.isArray(rp) && rp.length > 0) entry.required_processes = rp;
         return entry;
@@ -295,7 +348,15 @@ export function decidePayload(a) {
     capability_map: a.capabilityMap || '',
   };
   if (a.project) {
-    p.project = a.project;
+    p.project = {
+      id: a.project.id,
+      name: a.project.name,
+      ...(a.project.status ? { status: a.project.status } : {}),
+      ...(a.project.description ? { description: a.project.description } : {}),
+      ...(a.project.deploy ? { deploy: a.project.deploy } : {}),
+      ...(Array.isArray(a.project.standardProcesses) ? { standardProcesses: a.project.standardProcesses } : {}),
+      context: compactProjectContext(a.project.context),
+    };
     if (a.renderedProjectContext) p.rendered_project_context = a.renderedProjectContext;
     const rp = a.project.required_processes || a.project.context?.required_processes;
     if (Array.isArray(rp) && rp.length > 0) p.required_processes = rp;
@@ -312,9 +373,11 @@ export function decidePayload(a) {
   } catch { /* a bookkeeping miss never costs a decision */ }
   const playbooks = Object.values(a.processes || {});
   if (playbooks.length > 0) {
+    // Full playbook narratives live once in the cached system prompt ([PROCESS PLAYBOOKS]); decide
+    // carries a lean index alongside capability_map instead of repeating every narrative verbatim.
     p.available_processes = playbooks.map((x) => ({
       id: x.id, name: x.name, description: String(x.description || '').substring(0, 200),
-      narrative: x.narrative || null, intent_keywords: x.intent_keywords || [],
+      intent_keywords: x.intent_keywords || [],
     }));
   }
   if (Array.isArray(a.triggerable) && a.triggerable.length > 0) {
@@ -492,7 +555,7 @@ export function analyzeRequest({ envelope, memory = {}, priorResults = [], proje
   }
   if (project) {
     system.push(`[PROJECT CONTEXT]\n${JSON.stringify({
-      id: project.id, name: project.name, description: project.description, context: project.context || {}, deploy: project.deploy || null,
+      id: project.id, name: project.name, description: project.description, context: compactProjectContext(project.context), deploy: project.deploy || null,
     }, null, 2)}`);
   }
   if (map) {

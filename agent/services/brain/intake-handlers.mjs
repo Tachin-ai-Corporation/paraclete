@@ -309,7 +309,10 @@ export function createIntakeHandlers({ db, store, generateTitle, memory, project
       return target;
     }
     const reason = toStr(decision.reasoning || intake.text || 'Cancelled at the request of a person').substring(0, 500);
-    if (runner.activeMissionId() === target.id) {
+    const activeInRunner = typeof runner.isMissionActive === 'function'
+      ? runner.isMissionActive(target.id)
+      : runner.activeMissionId() === target.id;
+    if (activeInRunner) {
       // The runner holds it: it stops at its next decision and says so.
       runner.requestCancel(target.id, reason);
       await consume(intake, target.id);

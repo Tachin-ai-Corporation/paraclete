@@ -1,20 +1,22 @@
-// agent/services/brain/envelope-runner.mjs: the mission loop. The brain runs one mission at a time:
-// the runner picks the next one (a mission ready to continue first, then the oldest queued), claims it
-// durably, and runs it until the run ends (complete, failed, blocked, waiting, paused at an approval
-// gate, or asking a question). A run continues where the mission stands: after an approval, the plan
-// resumes at the task after the gate; after a crash, from the progress the checkpoint executor saved;
-// otherwise the cortex (the organ that decides each step) decides, move by move, in the decide loop
-// below, and the actions in actions/ carry each move out. Classifying what comes in is intake.mjs's
-// job; ending a run is completion.mjs's.
-//
-// "Ready to continue" is an active mission nobody holds: a resumed wait, an approved gate, an answered
-// question, a continued blocker, or one a restart orphaned. Every resume moves the mission to active,
-// the one status the transition table lets each pause move to, and the runner's claim is what marks
-// the mission it is running.
+// agent/services/brain/envelope-runner.mjs: the mission loop. The brain runs up to
+// `brain.max_concurrent_missions` conflict-free missions concurrently while preserving
+// `brain.interactive_reserved_slots` for live human requests: the runner picks the next eligible
+// missions (resumable active work first, then interactive queued before background/automated
+// work), enforces deterministic conflict fences (agent/work/mission-concurrency.mjs), claims each
+// durably via compare-and-swap, and runs it until its run ends (complete, failed, blocked, waiting,
+// paused at an approval gate, or asking a question). Within each mission, checkpoints execute
+// sequentially: after an approval, the plan resumes at the task after the gate; after a crash, from
+// the progress the checkpoint executor saved; otherwise the cortex decides move by move.
 
 import { ApprovalNotRaised, requesterOf } from '../../work/checkpoint-executor.mjs';
 import { rebuildFromSpine } from '../../work/checkpoint-spine.mjs';
 import { isMemoryScoped } from '../../work/memory-scope.mjs';
+import {
+  DEFAULT_INTERACTIVE_RESERVED_SLOTS,
+  DEFAULT_MAX_CONCURRENT_MISSIONS,
+  missionConflictKeys,
+  selectConcurrentBatch,
+} from '../../work/mission-concurrency.mjs';
 import { StoreUnavailable } from '../../storage/firestore.mjs';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { smartTruncate } from '../../providers/vertex-text.mjs';
@@ -125,6 +127,7 @@ export function automatedCoalesceKey(env) {
  * @param {Function} deps.capabilityMap    () => string, refreshed at each mission boundary
  * @param {Function} [deps.refreshCapabilities] () => void, called at each mission boundary
  * @param {Function} [deps.planSkill]      () => the plan-structuring skill's text
+ * @param {Function} [deps.onSlotFree]     (missionId) => void, notified when a mission releases its slot
  * @param {object}   deps.settings         brainSettings()
  * @param {Function} [deps.log]
  * @param {Function} [deps.clock]
@@ -133,25 +136,32 @@ export function createEnvelopeRunner(deps) {
   const {
     store, gateway, callAgent, enforceSchema, executor, completion, memory, memoryFiles, missionContext,
     projects, processes, artifacts = null, responsibilities = null, writeStatusUpdate, addressFor,
-    settings, log = () => {}, clock = Date.now,
+    settings, onSlotFree = null, log = () => {}, clock = Date.now,
   } = deps;
 
-  let active = null; // { id, claimId, since }
+  const maxConcurrent = Number.isInteger(settings?.maxConcurrentMissions) && settings.maxConcurrentMissions >= 1
+    ? settings.maxConcurrentMissions
+    : DEFAULT_MAX_CONCURRENT_MISSIONS;
+  const interactiveReservedSlots = Number.isInteger(settings?.interactiveReservedSlots) && settings.interactiveReservedSlots >= 0
+    ? settings.interactiveReservedSlots
+    : DEFAULT_INTERACTIVE_RESERVED_SLOTS;
+
+  const activeMissions = new Map(); // missionId -> { id, claimId, since, projectId, background, exclusive, keys, promise }
   const cancelRequests = new Map(); // missionId -> reason
   const retryAt = new Map(); // missionId -> ms
   const errors = new Map(); // missionId -> consecutive errors
   let missionsRun = 0;
 
-  const ready = (env) => !store.isClaimLive(env) && !((retryAt.get(env.id) || 0) > clock());
+  const ready = (env) => !activeMissions.has(env.id) && !store.isClaimLive(env) && !((retryAt.get(env.id) || 0) > clock());
+  const hasExclusiveActive = () => [...activeMissions.values()].some((entry) => entry.exclusive === true);
 
-  /** The next mission to run, or null. */
-  async function pickNext() {
+  /** Gathers ordered candidate missions after coalescing queued automated duplicates. */
+  async function findCandidates() {
     const live = await store.query([
       { field: 'status', op: 'EQUAL', value: { stringValue: 'active' } },
       { field: 'type', op: 'EQUAL', value: { stringValue: 'M' } },
     ], { noOrderBy: true, limit: 50 });
     const resumable = live.filter(ready).sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
-    if (resumable.length > 0) return resumable[0];
 
     const queued = await store.query([
       { field: 'status', op: 'EQUAL', value: { stringValue: 'queued' } },
@@ -196,28 +206,90 @@ export function createEnvelopeRunner(deps) {
       log('INFO', `[WORK QUEUE] coalesced ${coalescedOut.size} duplicate queued automated mission(s)`);
     }
 
+    const depReadyWaiting = [];
     for (const env of waiting) {
       if (coalescedOut.has(env.id)) continue;
-      if (!projects || await projects.checkDependencies(env)) return env;
+      if (!projects || await projects.checkDependencies(env)) depReadyWaiting.push(env);
     }
-    return null;
+    return [...resumable, ...depReadyWaiting];
+  }
+
+  /** Selects up to `limit` conflict-free eligible missions from ordered candidates. */
+  async function pickEligible(limit = maxConcurrent) {
+    if (activeMissions.size >= maxConcurrent || hasExclusiveActive()) return [];
+    const candidates = await findCandidates();
+    if (candidates.length === 0) return [];
+    const batch = selectConcurrentBatch(candidates, [...activeMissions.values()], {
+      maxConcurrent,
+      interactiveReservedSlots,
+      isBackground: isBackgroundMission,
+      coalesceKeyFor: automatedCoalesceKey,
+    });
+    return batch.slice(0, Math.max(0, limit));
   }
 
   /**
-   * One runner pass: runs the next mission to the end of its run. Resolves with the mission's id, or
-   * null when there was nothing to run.
+   * Synchronous single-mission step used by step-by-step test drivers: picks one eligible mission
+   * and awaits its run to completion. Resolves with the mission's id, or null when idle.
    */
   async function tick() {
-    if (active) return null;
-    let next;
+    if (activeMissions.size >= maxConcurrent || hasExclusiveActive()) return null;
+    let picked;
     try {
-      next = await pickNext();
+      picked = await pickEligible(1);
     } catch (e) {
       log('WARN', `the runner could not look for work: ${e.message}`);
       return null;
     }
+    const next = picked[0];
     if (!next) return null;
     return (await processMission(next)) ? next.id : null;
+  }
+
+  /**
+   * Dispatches up to all available conflict-free concurrency slots in the background without
+   * blocking the runner loop. Returns the ids of newly launched missions.
+   */
+  async function dispatch() {
+    const freeSlots = maxConcurrent - activeMissions.size;
+    if (freeSlots <= 0 || hasExclusiveActive()) return [];
+    let picked;
+    try {
+      picked = await pickEligible(freeSlots);
+    } catch (e) {
+      log('WARN', `the runner could not look for work: ${e.message}`);
+      return [];
+    }
+    if (picked.length === 0) return [];
+
+    const launched = [];
+    for (const candidate of picked) {
+      if (activeMissions.has(candidate.id)) continue;
+      const conflict = missionConflictKeys(candidate, { coalesceKey: automatedCoalesceKey(candidate) });
+      const entry = {
+        id: candidate.id,
+        claimId: null,
+        since: clock(),
+        projectId: candidate.project_id || null,
+        background: isBackgroundMission(candidate),
+        exclusive: conflict.exclusive,
+        keys: conflict.keys,
+        promise: null,
+      };
+      activeMissions.set(candidate.id, entry);
+      entry.promise = processMission(candidate, { reserved: true }).catch((err) => {
+        log('ERROR', `mission ${candidate.id} execution failure: ${err.message}`);
+        return false;
+      });
+      launched.push(candidate.id);
+    }
+    return launched;
+  }
+
+  /** Waits for every currently in-flight concurrent mission to settle. */
+  async function drain() {
+    const pending = [...activeMissions.values()].map((e) => e.promise).filter(Boolean);
+    if (pending.length > 0) await Promise.allSettled(pending);
   }
 
   /**
@@ -226,17 +298,44 @@ export function createEnvelopeRunner(deps) {
    * storage outage is failed with the reason rather than retried forever.
    *
    * @param {object} candidate - the mission as found; it is re-read under the claim
+   * @param {object} [opts]
+   * @param {boolean} [opts.reserved=false] - true when dispatch() already reserved the slot
    * @returns {Promise<boolean>} whether this processor claimed and ran it
    */
-  async function processMission(candidate) {
-    const claimed = await store.claim(candidate.id);
-    if (!claimed) return false;
-    const { claimId } = claimed;
-    const env = claimed.envelope;
-    active = { id: env.id, claimId, since: clock() };
-    missionsRun += 1;
-    log('INFO', `[WORK QUEUE] running mission ${env.id} (${env.status}): "${String(env.title || env.instruction || '').substring(0, 60)}"`);
+  async function processMission(candidate, { reserved = false } = {}) {
+    if (!reserved) {
+      if (activeMissions.has(candidate.id)) return false;
+      const conflict = missionConflictKeys(candidate, { coalesceKey: automatedCoalesceKey(candidate) });
+      activeMissions.set(candidate.id, {
+        id: candidate.id,
+        claimId: null,
+        since: clock(),
+        projectId: candidate.project_id || null,
+        background: isBackgroundMission(candidate),
+        exclusive: conflict.exclusive,
+        keys: conflict.keys,
+        promise: null,
+      });
+    }
+    let claimed = null;
+    let claimId = null;
+    let env = candidate;
     try {
+      claimed = await store.claim(candidate.id);
+      if (!claimed) return false;
+      claimId = claimed.claimId;
+      env = claimed.envelope;
+      const entry = activeMissions.get(env.id);
+      const envConflict = missionConflictKeys(env, { coalesceKey: automatedCoalesceKey(env) });
+      if (entry) {
+        entry.claimId = claimId;
+        entry.projectId = env.project_id || null;
+        entry.background = isBackgroundMission(env);
+        entry.exclusive = envConflict.exclusive;
+        entry.keys = envConflict.keys;
+      }
+      missionsRun += 1;
+      log('INFO', `[WORK QUEUE] running mission ${env.id} (${env.status}): "${String(env.title || env.instruction || '').substring(0, 60)}" (active=${activeMissions.size}/${maxConcurrent})`);
       if (typeof deps.refreshCapabilities === 'function') deps.refreshCapabilities(`mission ${env.id}`);
       await projects?.ensureLoaded();
       await processes?.ensureLoaded();
@@ -248,20 +347,31 @@ export function createEnvelopeRunner(deps) {
         : await memory.recall(env.instruction, { resources: env.context?.resources, contextSummary: toStr(env.context_summary).substring(0, 500) });
       const isRoutineLookup = env.intent === 'lookup' && (env.stakes || 'routine') === 'routine';
       const memoryScoped = isMemoryScoped(env);
-      if (artifacts) await artifacts.initWorkspace(env.id, { projectId: (isRoutineLookup || memoryScoped) ? null : env.project_id, envelope: env });
+      if (artifacts) {
+        await artifacts.initWorkspace(env.id, {
+          projectId: (isRoutineLookup || memoryScoped) ? null : env.project_id,
+          envelope: env,
+          sweepWorkspace: activeMissions.size <= 1,
+        });
+      }
 
       if (await cancelIfRequested(env)) return true;
       if (env.source_meta?.paused_approval_id) await resumeAfterApproval(env, mem);
       else if (env._cp_progress) await resumeFromProgress(env, env._cp_progress, mem, 'crash');
       else await decideLoop(env, mem);
       errors.delete(env.id);
+      return true;
     } catch (e) {
-      await onMissionError(env, e);
+      if (claimed) await onMissionError(env, e);
+      else log('WARN', `claim of ${candidate.id} failed: ${e.message}`);
+      return false;
     } finally {
-      await store.release(env.id, claimId);
-      active = null;
+      if (claimed && claimId) await store.release(env.id, claimId);
+      activeMissions.delete(candidate.id);
+      if (typeof onSlotFree === 'function') {
+        try { onSlotFree(candidate.id); } catch { /* best-effort wakeup */ }
+      }
     }
-    return true;
   }
 
   async function onMissionError(env, e) {
@@ -688,10 +798,29 @@ export function createEnvelopeRunner(deps) {
 
   return {
     tick,
+    dispatch,
+    drain,
     processMission,
     recover,
     requestCancel,
-    activeMissionId: () => active?.id || null,
-    state: () => ({ active_mission: active?.id || null, since: active ? new Date(active.since).toISOString() : null, missions_run: missionsRun }),
+    activeMissionId: () => activeMissions.keys().next().value || null,
+    activeMissionIds: () => [...activeMissions.keys()],
+    isMissionActive: (id) => activeMissions.has(id),
+    state: () => {
+      const list = [...activeMissions.values()];
+      const first = list[0] || null;
+      return {
+        active_mission: first?.id || null,
+        active_missions: list.map((m) => ({
+          id: m.id,
+          since: new Date(m.since).toISOString(),
+          project_id: m.projectId || null,
+          background: Boolean(m.background),
+        })),
+        since: first ? new Date(first.since).toISOString() : null,
+        missions_run: missionsRun,
+        max_concurrent: maxConcurrent,
+      };
+    },
   };
 }

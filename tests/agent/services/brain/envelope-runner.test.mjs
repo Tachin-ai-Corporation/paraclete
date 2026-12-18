@@ -12,7 +12,7 @@ import { loadContracts } from '../../../../config/contracts.mjs';
 import { automatedCoalesceKey, resumeContext } from '../../../../agent/services/brain/envelope-runner.mjs';
 import { approvalResolution } from '../../../../agent/work/approvals.mjs';
 import { firestoreEncode } from '../../../../agent/storage/firestore.mjs';
-import { startBrain, writeIntake, drainRunner, organScript, toolLog, verdict, START } from './harness.mjs';
+import { startBrain, writeIntake, drainRunner, organScript, toolLog, verdict, eventually, START } from './harness.mjs';
 
 const at = new Date(START).toISOString();
 const missionDoc = (id, status, over = {}) => ({
@@ -469,6 +469,105 @@ test('queued duplicate automated wakeups coalesce to the newest mission, cancell
     assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-1`)).status, 'cancelled');
     assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-2`)).status, 'cancelled');
     assert.equal((await t.read(`${COLLECTIONS.work}/w-dup-3`)).status, 'complete');
+  } finally {
+    await t.stop();
+  }
+});
+
+test('dispatch() runs conflict-free missions concurrently, serializes shared threads/projects, and reserves interactive slots', async () => {
+  const inFlight = new Set();
+  const overlapped = [];
+  const gates = new Map();
+  let t;
+  t = await startBrain({
+    respond: organScript({
+      respond: async (turn) => {
+        if (turn.organ === 'cortex' && turn.user.includes('"mode":"decide"')) {
+          const m = turn.user.match(/"id":"(w-[^"]+)"/);
+          const id = m?.[1];
+          if (id) {
+            inFlight.add(id);
+            if (inFlight.size > 1) overlapped.push([...inFlight].sort());
+            if (gates.has(id)) await gates.get(id).promise;
+            inFlight.delete(id);
+          }
+          return JSON.stringify({ action: 'synthesize', synthesis: `Done ${id || ''}`.trim() });
+        }
+        return undefined;
+      },
+    }),
+  });
+  const defer = () => {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+  try {
+    await t.brain.init();
+    gates.set('w-bg-1', defer());
+    gates.set('w-bg-2', defer());
+    gates.set('w-bg-3', defer());
+    gates.set('w-human-slow', defer());
+    gates.set('w-same-thread', defer());
+
+    await t.db.write(`${COLLECTIONS.work}/w-human-slow`, missionDoc('w-human-slow', 'queued', {
+      created_at: '2026-10-17T09:00:00.000Z',
+      source_channel: 'gchat',
+      source_meta: { sender: 'alice@example.com', address: { channel: 'gchat', thread: 'th-alpha' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-same-thread`, missionDoc('w-same-thread', 'queued', {
+      created_at: '2026-10-17T09:01:00.000Z',
+      source_channel: 'gchat',
+      source_meta: { sender: 'alice@example.com', address: { channel: 'gchat', thread: 'th-alpha' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-bg-1`, missionDoc('w-bg-1', 'queued', {
+      created_at: '2026-10-17T09:02:00.000Z',
+      source_channel: 'scheduler',
+      source_meta: { responsibility_id: 'r-1', address: { channel: 'dashboard', thread: 'th-b1' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-bg-2`, missionDoc('w-bg-2', 'queued', {
+      created_at: '2026-10-17T09:03:00.000Z',
+      source_channel: 'scheduler',
+      source_meta: { responsibility_id: 'r-2', address: { channel: 'dashboard', thread: 'th-b2' } },
+    }));
+    await t.db.write(`${COLLECTIONS.work}/w-bg-3`, missionDoc('w-bg-3', 'queued', {
+      created_at: '2026-10-17T09:04:00.000Z',
+      source_channel: 'scheduler',
+      source_meta: { responsibility_id: 'r-3', address: { channel: 'dashboard', thread: 'th-b3' } },
+    }));
+
+    // Slot 1 goes to w-human-slow; w-same-thread shares thread th-alpha so it must serialize;
+    // w-bg-1 and w-bg-2 fill the remaining 2 slots, while w-bg-3 yields to interactive reservation rules once bg=2.
+    const batch1 = await t.brain.parts.runner.dispatch();
+    assert.deepEqual(batch1, ['w-human-slow', 'w-bg-1', 'w-bg-2']);
+    assert.equal(t.brain.parts.runner.isMissionActive('w-bg-1'), true);
+    assert.equal(t.brain.parts.runner.state().active_missions.length, 3);
+    assert.equal(t.brain.parts.runner.state().max_concurrent, 3);
+
+    await eventually(() => overlapped.length > 0, 5000);
+    assert.ok(overlapped.length > 0, 'multiple independent missions executed simultaneously');
+
+    // Cancel one concurrently active mission directly via runner API.
+    t.brain.parts.runner.requestCancel('w-bg-2', 'stop concurrent test');
+
+    // Release batch1 and wait for drain.
+    gates.get('w-bg-1').resolve();
+    gates.get('w-bg-2').resolve();
+    gates.get('w-human-slow').resolve();
+    await t.brain.parts.runner.drain();
+
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-human-slow`)).status, 'complete');
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-bg-1`)).status, 'complete');
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-same-thread`)).status, 'queued', 'same-thread mission waited while th-alpha was active');
+
+    // Now the serialized same-thread mission and third background mission run in the next dispatch.
+    const batch2 = await t.brain.parts.runner.dispatch();
+    assert.deepEqual(batch2, ['w-same-thread', 'w-bg-3']);
+    gates.get('w-same-thread').resolve();
+    gates.get('w-bg-3').resolve();
+    await t.brain.parts.runner.drain();
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-same-thread`)).status, 'complete');
+    assert.equal((await t.read(`${COLLECTIONS.work}/w-bg-3`)).status, 'complete');
   } finally {
     await t.stop();
   }

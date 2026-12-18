@@ -19,6 +19,8 @@ export const DEFAULT_PROJECT_ID = 'general';
 const DEFAULT_REFRESH_MS = 60_000; // default; callers pass the contracts value
 const DEFAULT_MAX_DEPTH = 4; // default; callers pass the contracts value
 const QUERY_LIMIT = 300;
+/** Maximum prior artifact entries rendered into one project prompt block before summarizing. */
+export const MAX_RENDERED_ARTIFACT_FILES = 25;
 
 /** Mission statuses that still hold a project open. */
 const OPEN_STATUSES = ENVELOPE_STATUSES.filter((s) => !TERMINAL_STATUSES.includes(s));
@@ -101,44 +103,53 @@ export function createProjectRegistry(deps) {
   let children = {}; // parent_id -> [child ids]
   let defaultProjectId = null;
   let loadedAt = -Infinity;
+  let loadingPromise = null;
 
   /**
    * Loads every project that is not archived. A failed read keeps the projects last loaded: an
    * outage must not read as "there are no projects", which would make ensureDefault() think the
-   * default project is missing.
+   * default project is missing. Concurrent calls coalesce onto one in-flight query.
    */
   async function load() {
-    let docs;
-    try {
-      docs = await db.query('', COLLECTIONS.projects, [], { noOrderBy: true, strict: true, limit: QUERY_LIMIT });
-    } catch (e) {
-      log('WARN', `Failed to load projects (${e.message}); keeping the ${Object.keys(projects).length} last loaded`);
-      return;
-    }
-    const next = {};
-    const childIndex = {};
-    for (const doc of docs) {
-      // The client takes each document's id from its path, so a project stored without `id` in its
-      // body still loads under its document id. A record with no id at all cannot be listed.
-      if (!doc.id) {
-        log('WARN', 'A stored project has no id; skipped');
-        continue;
+    if (loadingPromise) return loadingPromise;
+    loadingPromise = (async () => {
+      let docs;
+      try {
+        docs = await db.query('', COLLECTIONS.projects, [], { noOrderBy: true, strict: true, limit: QUERY_LIMIT });
+      } catch (e) {
+        log('WARN', `Failed to load projects (${e.message}); keeping the ${Object.keys(projects).length} last loaded`);
+        return;
       }
-      if (doc.status === 'archived') continue;
-      const p = withCanonicalId(doc.id, {
-        ...doc,
-        goal: doc.goal || '',
-        parent_id: doc.parent_id || null,
-        depends_on: Array.isArray(doc.depends_on) ? doc.depends_on : [],
-        context: doc.context || null,
-      });
-      next[p.id] = p;
-      if (p.parent_id) (childIndex[p.parent_id] ||= []).push(p.id);
+      const next = {};
+      const childIndex = {};
+      for (const doc of docs) {
+        // The client takes each document's id from its path, so a project stored without `id` in its
+        // body still loads under its document id. A record with no id at all cannot be listed.
+        if (!doc.id) {
+          log('WARN', 'A stored project has no id; skipped');
+          continue;
+        }
+        if (doc.status === 'archived') continue;
+        const p = withCanonicalId(doc.id, {
+          ...doc,
+          goal: doc.goal || '',
+          parent_id: doc.parent_id || null,
+          depends_on: Array.isArray(doc.depends_on) ? doc.depends_on : [],
+          context: doc.context || null,
+        });
+        next[p.id] = p;
+        if (p.parent_id) (childIndex[p.parent_id] ||= []).push(p.id);
+      }
+      projects = next;
+      children = childIndex;
+      loadedAt = clock();
+      if (Object.keys(next).length > 0) log('INFO', `Projects loaded: ${Object.keys(next).join(', ')}`);
+    })();
+    try {
+      return await loadingPromise;
+    } finally {
+      loadingPromise = null;
     }
-    projects = next;
-    children = childIndex;
-    loadedAt = clock();
-    if (Object.keys(next).length > 0) log('INFO', `Projects loaded: ${Object.keys(next).join(', ')}`);
   }
 
   /** Loads when the last load is older than the refresh interval. */
@@ -363,7 +374,9 @@ export function createProjectRegistry(deps) {
     let result = header.join('\n') + rendered;
 
     const driveFolder = mergedCtx.drive_folder;
-    const files = mergedCtx.artifacts?.files || [];
+    const rawFiles = Array.isArray(mergedCtx.artifacts?.files) ? mergedCtx.artifacts.files : [];
+    const driveFiles = rawFiles.filter((f) => f && (f.name || f.driveId || f.url));
+    const gitFiles = rawFiles.filter((f) => f && f.path && !f.name && !f.driveId && !f.url);
     if (driveFolder?.ref) {
       const folderUrl = driveFolder.url || `https://drive.google.com/drive/folders/${driveFolder.ref}`;
       const lines = ['\n\n## Shared Workspace (Google Drive)'];
@@ -372,20 +385,46 @@ export function createProjectRegistry(deps) {
       lines.push('');
       lines.push('This Drive folder is the **persistent shared workspace** for this project.');
       lines.push('Read the files you need from it, work on them locally, and publish results back into it with the drive skill.');
-      if (files.length > 0) {
+      if (driveFiles.length > 0) {
         lines.push('');
         lines.push('**Existing files from prior work:**');
-        lines.push(...files.map(fileLine));
+        const shown = driveFiles.slice(-MAX_RENDERED_ARTIFACT_FILES);
+        lines.push(...shown.map(fileLine));
+        const total = Math.max(Number(mergedCtx.artifacts?.total_files) || 0, driveFiles.length);
+        if (total > shown.length) {
+          lines.push(`- ... and ${total - shown.length} more file(s) in Google Drive; list the folder with the drive skill to see all.`);
+        }
       }
       result += lines.join('\n');
-    } else if (files.length > 0) {
+    } else if (driveFiles.length > 0) {
       const lines = ['\n\n## Project Artifacts (Google Drive)'];
       if (mergedCtx.artifacts.drive_url) lines.push(`📁 Project folder: ${mergedCtx.artifacts.drive_url}`);
       lines.push('');
       lines.push('Prior work has produced these artifacts:');
-      lines.push(...files.map(fileLine));
+      const shown = driveFiles.slice(-MAX_RENDERED_ARTIFACT_FILES);
+      lines.push(...shown.map(fileLine));
+      const total = Math.max(Number(mergedCtx.artifacts?.total_files) || 0, driveFiles.length);
+      if (total > shown.length) {
+        lines.push(`- ... and ${total - shown.length} more file(s) in Google Drive; list the folder with the drive skill to see all.`);
+      }
       lines.push('');
       lines.push('To use a prior artifact, fetch it with the drive skill.');
+      result += lines.join('\n');
+    }
+    if (gitFiles.length > 0) {
+      const art = mergedCtx.artifacts || {};
+      const shown = gitFiles.slice(-MAX_RENDERED_ARTIFACT_FILES);
+      const total = Math.max(Number(art.total_files) || 0, gitFiles.length);
+      const headerParts = [art.repo, art.branch, art.commit ? String(art.commit).slice(0, 8) : ''].filter(Boolean);
+      const lines = ['\n\n## Project Repository Artifacts (Git)'];
+      if (headerParts.length > 0) lines.push(`Repository: ${headerParts.join(' · ')} (${total} tracked artifact(s))`);
+      lines.push('');
+      for (const f of shown) {
+        lines.push(`- ${f.path}${Number.isFinite(f.size) ? ` (${f.size} bytes)` : ''}`);
+      }
+      if (total > shown.length) {
+        lines.push(`- ... and ${total - shown.length} more file(s) in the project git repository; inspect the mission working tree with listDir or git ls-files.`);
+      }
       result += lines.join('\n');
     }
     return result;

@@ -133,6 +133,8 @@ export function brainSettings(c) {
     minDeliverableChars: c.brain.min_deliverable_chars,
     maxCriteriaRevisions: c.brain.max_criteria_revisions,
     transitionGuard: c.brain.transition_guard,
+    maxConcurrentMissions: c.brain.max_concurrent_missions,
+    interactiveReservedSlots: c.brain.interactive_reserved_slots,
     wait: {
       minMinutes: c.brain.wait_min_minutes,
       maxMinutes: c.brain.wait_max_minutes,

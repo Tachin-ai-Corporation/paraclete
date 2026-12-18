@@ -112,18 +112,12 @@ mission again later.
 - **How the code gives it.** `runTurnWithFallback()` in `agent/gateway/turn-loop.mjs`; the retry in
   `agent/services/brain/envelope-runner.mjs`.
 
-### B-7. One mission at a time, its checkpoints in order
+### B-7. Bounded concurrent missions with conflict fences, each mission's checkpoints in order
 
-The brain runs one mission at a time and runs it to the end of its run before taking the next. A
-mission is claimed durably, with a compare-and-swap, so two processes can never run it. Checkpoints
-run in order, and the tasks within a checkpoint run in order; a failed task or a failed milestone
-halts the plan, and nothing proceeds past it.
+The brain runs up to `brain.max_concurrent_missions` independent missions concurrently while reserving `brain.interactive_reserved_slots` for live human requests so background bursts cannot starve interactive work. Each running mission is claimed durably with a compare-and-swap so two processes can never run it, and deterministic conflict fences serialize missions that share mutable targets (the same conversation thread, the same named project repository, the same Google Drive resource or canonical submission, the same scheduled responsibility, or exclusive memory consolidation). Within each mission, checkpoints run in order, and the tasks within a checkpoint run in order (aside from read-only batches clearing static parallel-safety fences); a failed task or a failed milestone halts the plan, and nothing proceeds past it.
 
-- **Why.** Attention on one mission means its context is whole and its decisions see every result. A
-  mission loop without concurrency has no races of its own to reason about.
-- **How the code gives it.** `agent/services/brain/envelope-runner.mjs` (one active mission, the
-  claim, startup recovery), `agent/services/brain/envelope-store.mjs` (the claim's compare-and-swap),
-  `agent/work/checkpoint-executor.mjs` (checkpoints and tasks in sequence).
+- **Why.** Independent human inquiries and background cycles should never stall behind an unrelated long-running mission, while conflict fences prevent conversation ordering bugs, repository merge races, and working-memory corruption. Keeping per-mission checkpoints sequential preserves whole context for every decision.
+- **How the code gives it.** `agent/services/brain/envelope-runner.mjs` (bounded concurrent dispatch, durable claims, startup recovery), `agent/work/mission-concurrency.mjs` (conflict keys, exclusive memory barrier, interactive slot reservation), `agent/services/brain/envelope-store.mjs` (the claim's compare-and-swap), `agent/work/checkpoint-executor.mjs` (checkpoints and tasks in sequence).
 
 ## Verification
 

@@ -370,6 +370,63 @@ describe('buildContext', () => {
     assert.equal(projects.buildContext(null), null);
     assert.equal(projects.buildContext('bare'), null);
   });
+
+  it('renders git artifact_manifest entries under Project Repository Artifacts (Git) with an announced cap and never emits undefined', async () => {
+    const gitFiles = Array.from({ length: 40 }, (_, i) => ({
+      path: `docs/file-${i + 1}.md`,
+      size: 100 + i,
+      blob_sha: `${i}`.padStart(40, 'a'),
+    }));
+    const { projects } = registry({
+      [P('general')]: project({
+        name: 'General',
+        context: {
+          artifacts: { kind: 'artifact_manifest', repo: 'general', branch: 'main', commit: '1234567890abcdef', files: gitFiles },
+        },
+      }),
+    });
+    await projects.load();
+    const text = projects.buildContext('general');
+    assert.match(text, /## Project Repository Artifacts \(Git\)/);
+    assert.match(text, /Repository: general · main · 12345678 \(40 tracked artifact\(s\)\)/);
+    assert.doesNotMatch(text, /## Project Artifacts \(Google Drive\)/);
+    assert.doesNotMatch(text, /undefined/);
+    assert.match(text, /- docs\/file-40\.md \(139 bytes\)/);
+    assert.match(text, /and 15 more file\(s\) in the project git repository/);
+  });
+
+  it('caps large Drive file lists in buildContext and announces omitted count', async () => {
+    const driveFiles = Array.from({ length: 35 }, (_, i) => ({ name: `doc-${i + 1}.pdf`, driveId: `drv-${i + 1}` }));
+    const { projects } = registry({
+      [P('legal')]: project({
+        context: {
+          drive_folder: { kind: 'drive_folder', ref: 'folder-1', name: 'Legal' },
+          artifacts: { files: driveFiles },
+        },
+      }),
+    });
+    await projects.load();
+    const text = projects.buildContext('legal');
+    assert.match(text, /## Shared Workspace \(Google Drive\)/);
+    assert.match(text, /- doc-35\.pdf — driveId: drv-35/);
+    assert.match(text, /and 10 more file\(s\) in Google Drive/);
+  });
+});
+
+describe('concurrent load coalescing', () => {
+  it('coalesces simultaneous load() calls into a single Firestore query', async () => {
+    let queries = 0;
+    const db = fakeDb({ [P('site')]: project() });
+    const origQuery = db.query.bind(db);
+    db.query = async (...args) => {
+      queries += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return origQuery(...args);
+    };
+    const projects = createProjectRegistry({ db, logger: () => {}, clock: () => NOW });
+    await Promise.all([projects.load(), projects.load(), projects.ensureLoaded()]);
+    assert.equal(queries, 1);
+  });
 });
 
 // ── Context promotion ─────────────────────────────────────────────────
