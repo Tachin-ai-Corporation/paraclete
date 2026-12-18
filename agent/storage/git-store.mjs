@@ -35,6 +35,7 @@ const FIRESTORE_LIST_PAGE_SIZE = 300;
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_BUNDLE_TIMEOUT_MS = 120_000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+const FETCH_CONCURRENCY = 8;
 
 const REPO_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // The first character is alphanumeric so a branch can never be read as a git option.
@@ -392,13 +393,19 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
     const appliedBundles = [];
     const tmpDir = makeTmpDir('fetch');
     try {
-      for (const bundleKey of ref.bundle_keys) {
-        const objectPath = bundleObjectPath(repoId, bundleKey);
-        const bundleData = await backend.gcsGet(settings.bucket, objectPath);
-        if (!bundleData) throw new Error(`BUNDLE_MISSING: ${objectPath}: chain is broken, cannot advance ref`);
-        const bundlePath = join(tmpDir, `${bundleKey}.bundle`);
-        writeFileSync(bundlePath, bundleData);
-
+      const downloaded = new Array(ref.bundle_keys.length);
+      for (let i = 0; i < ref.bundle_keys.length; i += FETCH_CONCURRENCY) {
+        const batch = ref.bundle_keys.slice(i, i + FETCH_CONCURRENCY);
+        await Promise.all(batch.map(async (bundleKey, offset) => {
+          const objectPath = bundleObjectPath(repoId, bundleKey);
+          const bundleData = await backend.gcsGet(settings.bucket, objectPath);
+          if (!bundleData) throw new Error(`BUNDLE_MISSING: ${objectPath}: chain is broken, cannot advance ref`);
+          const bundlePath = join(tmpDir, `${bundleKey}.bundle`);
+          writeFileSync(bundlePath, bundleData);
+          downloaded[i + offset] = { bundleKey, bundlePath };
+        }));
+      }
+      for (const { bundleKey, bundlePath } of downloaded) {
         try {
           git(['bundle', 'verify', bundlePath], { cwd: gitDir });
         } catch (e) {
@@ -663,7 +670,7 @@ export function createGitStore({ config, store, author, getAccessToken, fetch, l
       const cloneDir = join(tmpDir, 'clone');
       await cloneRepo(repoId, branch, cloneDir);
       const fullBundlePath = join(tmpDir, 'full.bundle');
-      git(['bundle', 'create', fullBundlePath, branch], { cwd: cloneDir });
+      git(['bundle', 'create', fullBundlePath, branch], { cwd: cloneDir, timeout: GIT_BUNDLE_TIMEOUT_MS });
       const fullBundleSha = sha256File(fullBundlePath);
       const objectPath = bundleObjectPath(repoId, fullBundleSha);
       if (!(await backend.gcsExists(settings.bucket, objectPath))) {

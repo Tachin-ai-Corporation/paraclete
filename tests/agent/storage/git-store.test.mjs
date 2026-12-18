@@ -450,3 +450,30 @@ describe('createRemoteStore', () => {
     assert.equal(body.writes[0].update.name, 'projects/your-gcp-project/databases/(default)/documents/repos/r');
   });
 });
+
+describe('parallel fetchBranch', () => {
+  test('fetches >10 sequential bundles in parallel batches in exact order and fails on BUNDLE_MISSING', async () => {
+    const { store, gitStore } = newStore();
+    const repoId = 'parallel-fetch';
+    await gitStore.ensureRepo(repoId);
+    const src = workingTree('pf-src');
+    for (let i = 0; i < 12; i += 1) {
+      commitFile(src, `step-${i}.txt`, `payload-${i}`, `v2026.12.18.1.${i}: step ${i}`);
+      assert.equal((await gitStore.pushBranch(repoId, 'main', src, 'agent')).status, 'pushed');
+    }
+    const ref = await gitStore.readRef(repoId, 'main');
+    assert.equal(ref.bundle_keys.length, 12);
+
+    const dest = newDir('pf-dest');
+    const cloned = await gitStore.cloneRepo(repoId, 'main', dest);
+    assert.equal(cloned.sha, ref.sha);
+    assert.equal(git(['rev-parse', 'HEAD'], dest), ref.sha);
+    assert.equal(readFileSync(join(dest, 'step-0.txt'), 'utf8'), 'payload-0');
+    assert.equal(readFileSync(join(dest, 'step-11.txt'), 'utf8'), 'payload-11');
+
+    // Deleting a middle bundle must still fail loudly with BUNDLE_MISSING.
+    const middleKey = ref.bundle_keys[5];
+    store.objects.delete(`test-bucket/git/${repoId}/bundles/${middleKey}.bundle`);
+    await assert.rejects(gitStore.cloneRepo(repoId, 'main', newDir('pf-broken')), /BUNDLE_MISSING/);
+  });
+});
