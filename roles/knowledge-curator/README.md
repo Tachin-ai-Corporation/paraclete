@@ -6,8 +6,8 @@ A Workspace role: an agent that owns organizational Company Knowledge and Preced
 |---|---|
 | Purpose | Curating authoritative `company_sources` and scrubbed `company_precedents`, verifying supporting quotes verbatim, detecting source-to-precedent drift, chasing stale-source owners, and answering organizational knowledge questions |
 | Channel | Dashboard chat, Knowledge Desk Copilot, Google Chat, and Gmail (once Workspace account is set up) |
-| Skills | Base skills, Workspace skills, `skills/knowledge-curation/`, and `skills/knowledge-desk/` |
-| Organ prompts | Appends for `prefrontal`, `cortex`, `motor`, and `cerebellum`: five-track event routing, two-checkpoint curation staging (one-checkpoint fast path for read-only Q&A), deterministic `kb-check-pii` + `kb-verify-quotes` + `kb-diff-sources`, non-destructive read-only Drive handling, and prompt-injection quarantine |
+| Skills | Base skills, Workspace skills, `skills/company-knowledge/`, `skills/knowledge-curation/`, and `skills/knowledge-desk/` |
+| Organ prompts | Appends for `prefrontal`, `cortex`, `motor`, and `cerebellum`: multi-track event routing (including canonical concept learning), two-checkpoint curation staging (one-checkpoint fast path for read-only Q&A), deterministic `kb-check-pii` + `kb-verify-quotes` + `kb-diff-sources` + `kb-concepts`, non-destructive read-only Drive handling, and prompt-injection quarantine |
 | Responsibilities | `r-kb-inbox-sweep` (`*/30 * * * *`) and `r-kb-drift-audit` (`0 9 * * 1`), both shipped `enabled: false` |
 | GCP roles | None beyond `generic`: Workspace APIs run via domain-wide delegation and Knowledge Desk runs via GCE metadata OIDC |
 | Workspace | Yes (`workspace: true`) |
