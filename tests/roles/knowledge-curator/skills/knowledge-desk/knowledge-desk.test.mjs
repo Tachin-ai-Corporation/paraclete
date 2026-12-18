@@ -9,6 +9,7 @@ import { main as conflictMain } from '../../../../../roles/knowledge-curator/ski
 import { main as chaseMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-chase.mjs';
 import { main as engageMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-engage.mjs';
 import { main as auditMain } from '../../../../../roles/knowledge-curator/skills/knowledge-desk/kb-desk-audit.mjs';
+import { createKnowledgeDeskClient } from '../../../../../agent/providers/knowledge-desk.mjs';
 
 function captureIo() {
   let out = '';
@@ -175,5 +176,55 @@ describe('knowledge-desk skill CLIs', () => {
     assert.match(text, /HIGH repeat_loop.*Laptop Inventory.*count=5, suppressed=3/);
     assert.match(text, /KB-SUB-2001 \[pending_agent\].*\[REPEAT x4\]/);
     assert.match(text, /KB-SUB-2002 \[pending_agent\].*\[DUP of sub_canon\]/);
+  });
+
+  test('kb-desk-stage create supports publish_concept with or without --submission-id and client exposes concept endpoints', async () => {
+    const staged = [];
+    const client = { stageReview: async (b) => { staged.push(b); return { ok: true, review: { id: 'rev_con_1' } }; } };
+    assert.equal(await stageMain([
+      'create',
+      '--action-type', 'publish_concept',
+      '--title', 'acme-cloud',
+      '--summary', 'Human requested lowercase canonical product name.',
+      '--category', 'product',
+      '--proposal-json', '{"canonical":"acme-cloud","aliases":["AcmeCloud"],"kind":"product","mode":"auto_normalize"}',
+      '--json',
+    ], { ...captureIo(), client }), 0);
+    assert.equal(staged[0].actionType, 'publish_concept');
+    assert.equal(staged[0].submissionId, undefined);
+    assert.equal(staged[0].sanitizedProposal.canonical, 'acme-cloud');
+
+    assert.equal(await stageMain([
+      'create',
+      '--submission-id', 'sub_brand_1',
+      '--action-type', 'publish_concept',
+      '--title', 'acme-cloud',
+      '--summary', 'Learned from brand naming guide.',
+      '--proposal-json', '{"canonical":"acme-cloud","aliases":["AcmeCloud"]}',
+      '--json',
+    ], { ...captureIo(), client }), 0);
+    assert.equal(staged[1].submissionId, 'sub_brand_1');
+
+    const seen = [];
+    const kdClient = createKnowledgeDeskClient({
+      url: 'https://kb.example.com',
+      getIdToken: async () => 'tok_test',
+      fetch: async (url, init) => {
+        seen.push({ url: String(url), method: init.method, body: init.body ? JSON.parse(init.body) : null });
+        return new Response(JSON.stringify({ ok: true, concepts: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    await kdClient.listConcepts({ kind: 'product' });
+    await kdClient.upsertConcept({ canonical: 'acme-cloud', aliases: ['AcmeCloud'] });
+    await kdClient.retireConcept('con_1', { reason: 'deprecated' });
+    await kdClient.applyConcepts({ dryRun: true });
+    assert.equal(seen[0].method, 'GET');
+    assert.match(seen[0].url, /\/api\/v1\/concepts\?kind=product/);
+    assert.equal(seen[1].method, 'POST');
+    assert.match(seen[1].url, /\/api\/v1\/concepts$/);
+    assert.equal(seen[2].method, 'DELETE');
+    assert.match(seen[2].url, /\/api\/v1\/concepts\/con_1$/);
+    assert.equal(seen[3].method, 'POST');
+    assert.match(seen[3].url, /\/api\/v1\/concepts\/apply$/);
   });
 });

@@ -43,6 +43,8 @@ export const COLLECTIONS = Object.freeze({
   companySources: 'company_sources',
   /** Approved Q&A answers, questionnaire responses, and sanitized operational precedents. */
   companyPrecedents: 'company_precedents',
+  /** Canonical company, product, and domain terminology & normalization rules. */
+  companyConcepts: 'company_concepts',
 });
 
 /** Subcollections, named relative to their parent document. */
