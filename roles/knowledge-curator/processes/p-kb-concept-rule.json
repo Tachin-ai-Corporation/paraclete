@@ -1,0 +1,20 @@
+{
+  "id": "p-kb-concept-rule",
+  "name": "Canonical Concept and Terminology Rule Teaching",
+  "description": "Fast 1-checkpoint workflow when a human defines or corrects a canonical company, product, acronym, or domain term and its deprecated/polluted aliases in Chat, Copilot, or email.",
+  "narrative": "Use a fast single-checkpoint plan whenever a human directly teaches or corrects a canonical company, product, acronym, or domain term and its aliases in conversation. Step 1: Run `kb-concepts list --json` to check whether an active concept rule already exists for that canonical term. Do NOT crawl Google Drive, `kb-sources list`, or `kb-desk-stage list` across the corpus when the user is directly specifying a canonical term and aliases in conversation—retroactive corpus normalization is performed deterministically by Knowledge Desk's Apply Rules to Existing KB action after human approval. Step 2: Stage a 1-click `publish_concept` review card via `kb-desk-stage create --action-type publish_concept --title \"<canonical>\" --summary \"<concise rule and aliases>\" --category <cat> --proposal-json '{\"canonical\":\"...\",\"aliases\":[...],\"kind\":\"product|company|acronym|term|deprecated_name\",\"mode\":\"auto_normalize\",\"caseSensitive\":false,\"definition\":\"...\"}'` (omitting `--submission-id` when taught directly in conversation). Step 3: Reply concisely in-thread with the staged `reviewId`, canonical term, aliases, protected scopes (raw submissions, URLs, emails, code blocks, and executed legal contracts remain untouched), and a note that once approved in Inbox -> Ready for Approval they can click Apply Rules to Existing KB under Knowledge -> Concepts & Rules.",
+  "intent_keywords": [
+    "canonical term",
+    "naming rule",
+    "brand naming",
+    "product name",
+    "alias rule",
+    "normalize term",
+    "concept rule",
+    "teach concept",
+    "always spell",
+    "instead of"
+  ],
+  "status": "active",
+  "version": 1
+}

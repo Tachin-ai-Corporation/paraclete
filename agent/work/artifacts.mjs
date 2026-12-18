@@ -21,6 +21,8 @@ const WORKSPACE_EXCLUDE_MARKER = '# --- paraclete: mission scratch (inputs + boo
 const MAX_EXPORT_FILES = 20;
 /** Maximum file entries retained on `project.context.artifacts.files` in Firestore (prevents 1 MiB bloat). */
 export const MAX_PROJECT_MANIFEST_FILES = 50;
+/** Compact a branch's bundle chain automatically once it reaches this many bundles on merge. */
+export const AUTO_GC_BUNDLE_THRESHOLD = 20;
 
 /** A mission id becomes a directory name and a branch name, so it is one plain path segment. */
 const MISSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -339,6 +341,12 @@ export function createArtifactManager(deps) {
         let head = '';
         try { head = git(['rev-parse', '--verify', '-q', 'HEAD'], sharedDir); } catch { /* unborn */ }
         if (!head) return { committed: false, synced: true, sha: null, unborn: true };
+        let baseSha = '';
+        try { baseSha = git(['rev-parse', '--verify', '-q', `refs/heads/${mainBranch}`], sharedDir); } catch { /* unborn main */ }
+        if (baseSha && head === baseSha) {
+          log('DEBUG', `commitAndSync: HEAD matches ${mainBranch} (${head.slice(0, 8)}); skipping no-op push for ${envelopeId}`);
+          return { committed: false, synced: true, sha: null, unchanged: true };
+        }
         // A commit the motor made itself leaves nothing to stage, but it has not necessarily reached
         // the store. Returning without a push leaves the mission branch behind, and the final merge
         // finds nothing to land. Push the existing HEAD.
@@ -455,6 +463,15 @@ export function createArtifactManager(deps) {
           return null;
         }
         log('INFO', `Git: merged ${branch} -> ${mainBranch} (sha: ${mergeResult.sha?.slice(0, 8)})`);
+
+        try {
+          const mergedRef = await gitStore.readRef(repoId, mainBranch);
+          if ((mergedRef?.bundle_keys?.length || 0) >= AUTO_GC_BUNDLE_THRESHOLD) {
+            await gitStore.gc(repoId, mainBranch);
+          }
+        } catch (gcErr) {
+          log('WARN', `Git: auto-gc failed (non-fatal): ${gcErr.message}`);
+        }
 
         let changedPaths;
         try {

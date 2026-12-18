@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  AUTO_GC_BUNDLE_THRESHOLD,
   createArtifactManager,
   MAX_PROJECT_MANIFEST_FILES,
   motorWorkspaceSweepPlan,
@@ -409,5 +410,37 @@ describe('createArtifactManager', () => {
     ]);
     assert.ok(mA && mA.commit, 'first concurrent publish landed');
     assert.ok(mB && mB.commit, 'second concurrent publish serialized cleanly and landed');
+  });
+
+  test('commitAndSync skips no-op push when HEAD matches main and publish auto-GCs long bundle chains', async () => {
+    const projects = { 'gc-proj': { name: 'GC project' } };
+    const { manager, gitStore, dataRoot } = harness({ projects, fileStore: false });
+    await manager.initWorkspace('w-init', { projectId: 'gc-proj' });
+    writeFileSync(join(dataRoot, 'missions', 'w-init', 'seed.txt'), 'seed-0');
+    const first = await manager.publish({ id: 'w-init', type: 'M', project_id: 'gc-proj', title: 'Seed' });
+    assert.ok(first?.commit);
+
+    // Unchanged mission cloned from existing main skips pushing mission/<id> and skips merging.
+    let mergeCalls = 0;
+    const origMerge = gitStore.mergeBranch;
+    gitStore.mergeBranch = async (...args) => { mergeCalls += 1; return origMerge(...args); };
+    await manager.initWorkspace('w-noop', { projectId: 'gc-proj', sweepWorkspace: false });
+    const noopRes = await manager.commitAndSync('w-noop', 'gc-proj', 'unused');
+    assert.deepEqual(noopRes, { committed: false, synced: true, sha: null, unchanged: true });
+    assert.equal(await gitStore.readRef('gc-proj', 'mission/w-noop'), null);
+    assert.equal(await manager.publish({ id: 'w-noop', type: 'M', project_id: 'gc-proj', title: 'No-op' }), null);
+    assert.equal(mergeCalls, 0);
+    gitStore.mergeBranch = origMerge;
+
+    // Auto-GC compacts main's bundle chain down to 1 bundle once threshold is reached.
+    for (let i = 1; i < AUTO_GC_BUNDLE_THRESHOLD; i += 1) {
+      const mId = `w-gc-${i}`;
+      await manager.initWorkspace(mId, { projectId: 'gc-proj', sweepWorkspace: false });
+      writeFileSync(join(dataRoot, 'missions', mId, `f-${i}.txt`), `val-${i}`);
+      const pub = await manager.publish({ id: mId, type: 'M', project_id: 'gc-proj', title: `Commit ${i}` });
+      assert.ok(pub?.commit);
+    }
+    const afterRef = await gitStore.readRef('gc-proj', 'main');
+    assert.equal(afterRef.bundle_keys.length, 1);
   });
 });
