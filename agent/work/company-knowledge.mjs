@@ -47,6 +47,26 @@ export const SOURCE_KINDS = Object.freeze([
   'url_ref',
 ]);
 
+export const CONCEPT_KINDS = Object.freeze([
+  'product',
+  'company',
+  'acronym',
+  'term',
+  'deprecated_name',
+]);
+
+export const CONCEPT_MODES = Object.freeze(['auto_normalize', 'flag_only']);
+
+export const CONCEPT_PROTECT_SCOPES = Object.freeze([
+  'urls',
+  'emails',
+  'code_blocks',
+  'executed_contracts',
+  'legal_templates',
+]);
+
+export const DEFAULT_CONCEPT_PROTECT = Object.freeze([...CONCEPT_PROTECT_SCOPES]);
+
 export const DEFAULT_FRESHNESS_DAYS = 180;
 const DAY_MS = 86_400_000;
 const STOP_WORDS = new Set([
@@ -514,6 +534,187 @@ export async function retireCompanyPrecedent(db, id, { reason = '', now = Date.n
   return updated;
 }
 
+function escapeConceptRegex(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseConceptAliases(rawAliases, canonical = '') {
+  const list = Array.isArray(rawAliases)
+    ? rawAliases
+    : String(rawAliases || '').split(/[\n,;]+/);
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = String(item || '').trim();
+    if (!clean || clean === canonical || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out.slice(0, 60);
+}
+
+function normalizeConceptProtect(rawProtect) {
+  if (!Array.isArray(rawProtect)) return [...DEFAULT_CONCEPT_PROTECT];
+  const valid = new Set(CONCEPT_PROTECT_SCOPES);
+  return [...new Set(rawProtect.map((s) => String(s || '').trim()).filter((s) => valid.has(s)))];
+}
+
+export function isProtectedDocument(docMeta = {}, protectScopes = DEFAULT_CONCEPT_PROTECT) {
+  const scopes = new Set(normalizeConceptProtect(protectScopes));
+  if (!scopes.has('executed_contracts') && !scopes.has('legal_templates')) return false;
+  const cat = normalizeCategory(docMeta.category || '', 'general');
+  const sub = String(docMeta.subcategory || '').toLowerCase();
+  const title = String(docMeta.title || '');
+  const tags = Array.isArray(docMeta.tags) ? docMeta.tags.map((t) => String(t || '').toLowerCase()) : [];
+  const hay = `${title} ${sub} ${tags.join(' ')}`;
+
+  if (scopes.has('executed_contracts')) {
+    if (tags.includes('executed_contract') || tags.includes('signed_contract')) return true;
+    if ((cat === 'legal' || sub.includes('contract') || tags.includes('contract'))
+      && /\b(executed|signed|countersigned|fully[- ]executed|client\s+contract|customer\s+agreement|msa|sow|baa|dpa|order\s+form)\b/i.test(hay)) {
+      return true;
+    }
+  }
+  if (scopes.has('legal_templates')) {
+    if (tags.includes('legal_template') || tags.includes('contract_template')) return true;
+    if ((cat === 'legal' || sub.includes('template'))
+      && /\b(template|standard\s+form|playbook\s+clause|boilerplate)\b/i.test(hay)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministically normalizes text against canonical company concepts while protecting URLs,
+ * emails, code blocks, and protected legal contracts/templates.
+ */
+export function normalizeTextWithConcepts(text, concepts = [], docMeta = {}) {
+  const raw = String(text || '');
+  if (!raw || !Array.isArray(concepts) || concepts.length === 0) {
+    return { text: raw, replacements: [], flags: [], totalReplacements: 0, totalFlags: 0, protectedDoc: false };
+  }
+  const active = concepts
+    .filter((c) => c && c.status !== 'retired' && String(c.canonical || '').trim())
+    .sort((a, b) => String(b.canonical).length - String(a.canonical).length || String(a.canonical).localeCompare(String(b.canonical)));
+  if (active.length === 0) {
+    return { text: raw, replacements: [], flags: [], totalReplacements: 0, totalFlags: 0, protectedDoc: false };
+  }
+
+  let out = raw;
+  const repMap = new Map();
+  const flagMap = new Map();
+  let protectedDocHit = false;
+
+  for (const concept of active) {
+    const canonical = String(concept.canonical).trim();
+    const caseSensitive = concept.caseSensitive === true;
+    const aliases = parseConceptAliases(concept.aliases, canonical);
+    const terms = [...new Set(caseSensitive ? aliases : [...aliases, canonical])]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length || a.localeCompare(b));
+    if (terms.length === 0) continue;
+
+    const protect = normalizeConceptProtect(concept.protect);
+    const docProtected = isProtectedDocument(docMeta, protect);
+    if (docProtected) protectedDocHit = true;
+
+    let markerPrefix = '__PC_CONCEPT_MASK_';
+    while (out.includes(markerPrefix)) markerPrefix += 'X';
+    const masked = [];
+    const maskMatch = (m) => {
+      const token = `${markerPrefix}${masked.length}__`;
+      masked.push(m);
+      return token;
+    };
+
+    let working = out;
+    if (protect.includes('code_blocks')) {
+      working = working.replace(/```[\s\S]*?```/g, maskMatch);
+      working = working.replace(/`[^`\n]+`/g, maskMatch);
+    }
+    if (protect.includes('urls')) {
+      working = working.replace(/https?:\/\/[^\s)\]>,"']+/gi, maskMatch);
+    }
+    if (protect.includes('emails')) {
+      working = working.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, maskMatch);
+    }
+
+    const pattern = new RegExp(
+      `(?<![A-Za-z0-9_])(?:${terms.map(escapeConceptRegex).join('|')})(?![A-Za-z0-9_])`,
+      caseSensitive ? 'g' : 'gi',
+    );
+    const isFlagOnly = concept.mode === 'flag_only' || docProtected;
+    const reason = docProtected ? 'protected_document' : 'flag_only';
+
+    working = working.replace(pattern, (matched) => {
+      if (matched === canonical) return matched;
+      if (isFlagOnly) {
+        const key = `${concept.id || canonical}|${matched}|${reason}`;
+        const prev = flagMap.get(key) || { conceptId: concept.id || '', canonical, from: matched, count: 0, reason };
+        prev.count += 1;
+        flagMap.set(key, prev);
+        return matched;
+      }
+      const key = `${concept.id || canonical}|${matched}|${canonical}`;
+      const prev = repMap.get(key) || { conceptId: concept.id || '', canonical, from: matched, to: canonical, count: 0 };
+      prev.count += 1;
+      repMap.set(key, prev);
+      return canonical;
+    });
+
+    if (masked.length > 0) {
+      const unmaskRe = new RegExp(`${escapeConceptRegex(markerPrefix)}(\\d+)__`, 'g');
+      working = working.replace(unmaskRe, (_, idx) => masked[Number(idx)] ?? _);
+    }
+    out = working;
+  }
+
+  const replacements = [...repMap.values()];
+  const flags = [...flagMap.values()];
+  return {
+    text: out,
+    replacements,
+    flags,
+    totalReplacements: replacements.reduce((s, r) => s + r.count, 0),
+    totalFlags: flags.reduce((s, f) => s + f.count, 0),
+    protectedDoc: protectedDocHit,
+  };
+}
+
+export function expandQueryWithConcepts(query, concepts = []) {
+  const qStr = String(query || '').trim();
+  if (!qStr || !Array.isArray(concepts) || concepts.length === 0) {
+    return { expandedQuery: qStr, matchedConcepts: [] };
+  }
+  const additions = [];
+  const matchedConcepts = [];
+  for (const concept of concepts) {
+    if (!concept || concept.status === 'retired' || !concept.canonical) continue;
+    const canonical = String(concept.canonical).trim();
+    const aliases = parseConceptAliases(concept.aliases, canonical);
+    const terms = [canonical, ...aliases].filter(Boolean).sort((a, b) => b.length - a.length);
+    if (terms.length === 0) continue;
+    const re = new RegExp(`(?<![A-Za-z0-9_])(?:${terms.map(escapeConceptRegex).join('|')})(?![A-Za-z0-9_])`, 'i');
+    const match = re.exec(qStr);
+    if (!match) continue;
+    matchedConcepts.push({ id: concept.id || '', canonical, matchedTerm: match[0] });
+    additions.push(canonical);
+    for (const alias of aliases.slice(0, 4)) additions.push(alias);
+  }
+  const expandedQuery = additions.length ? `${qStr} ${additions.join(' ')}` : qStr;
+  return { expandedQuery, matchedConcepts };
+}
+
+export async function listCompanyConcepts(db, { kind = '', includeRetired = false, limit = 250 } = {}) {
+  const rows = await db.query('', COLLECTIONS.companyConcepts, [], { noOrderBy: true, limit }).catch(() => []);
+  const normKind = kind ? String(kind).trim().toLowerCase() : '';
+  return rows
+    .filter((r) => (includeRetired || r.status !== 'retired'))
+    .filter((r) => (!normKind || String(r.kind || '').toLowerCase() === normKind))
+    .sort((a, b) => String(a.canonical || '').localeCompare(String(b.canonical || '')));
+}
+
 function tokenizeQuery(query) {
   const raw = String(query || '').toLowerCase().split(/[^a-z0-9_.-]+/).filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
   return [...new Set(raw)];
@@ -546,18 +747,20 @@ export async function searchCompanyKnowledge(db, {
   includeZeroOverlap = false,
 } = {}) {
   const qStr = String(query || '').trim();
-  const terms = tokenizeQuery(qStr);
-  const fullLower = qStr.toLowerCase();
   const normLayer = layer && layer !== 'all' ? normalizeLayer(layer, '') : '';
   const wantSources = kind === 'all' || kind === 'sources' || kind === 'source';
   const wantPrecedents = (kind === 'all' || kind === 'precedents' || kind === 'precedent') && normLayer !== 'pulse';
   const normCat = category ? normalizeCategory(category) : '';
   const nowMs = resolveNowMs(now);
 
-  const [sources, precedents] = await Promise.all([
+  const [concepts, sources, precedents] = await Promise.all([
+    qStr ? listCompanyConcepts(db).catch(() => []) : [],
     wantSources ? listCompanySources(db, { category: normCat, layer: normLayer, sinceDays, now: nowMs }) : [],
     wantPrecedents ? listCompanyPrecedents(db, { category: normCat }) : [],
   ]);
+  const { expandedQuery } = expandQueryWithConcepts(qStr, concepts);
+  const terms = tokenizeQuery(expandedQuery);
+  const fullLower = qStr.toLowerCase();
 
   const hits = [];
   const semanticExtra = [];

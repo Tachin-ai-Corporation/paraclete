@@ -12,6 +12,13 @@ import { main as kbBrowseMain } from '../../../skills/company-knowledge/kb-brows
 import { main as kbSubmitMain } from '../../../skills/company-knowledge/kb-submit.mjs';
 import { main as kbFeedInboxMain } from '../../../skills/company-knowledge/kb-feed-inbox.mjs';
 import { main as kbRequestsMain } from '../../../skills/company-knowledge/kb-requests.mjs';
+import { main as kbConceptsMain } from '../../../skills/company-knowledge/kb-concepts.mjs';
+import {
+  expandQueryWithConcepts,
+  normalizeTextWithConcepts,
+  searchCompanyKnowledge,
+  upsertCompanySource,
+} from '../../../agent/work/company-knowledge.mjs';
 
 function makeStream() {
   let out = '';
@@ -263,4 +270,85 @@ test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub an
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('kb-concepts CLI and concept helpers normalize text, protect scopes/contracts, and expand local searches', async () => {
+  const concepts = [
+    {
+      id: 'con_acme',
+      canonical: 'acme-cloud',
+      aliases: ['AcmeCloud', 'Acme Cloud'],
+      kind: 'product',
+      mode: 'auto_normalize',
+      category: 'product',
+      definition: 'Official lowercase platform product name.',
+    },
+    {
+      id: 'con_gate',
+      canonical: 'SignalGate',
+      aliases: ['LegacyGate'],
+      kind: 'term',
+      mode: 'flag_only',
+      category: 'product',
+    },
+  ];
+
+  // Normalization spares URLs, emails, code blocks, word boundaries, and executed contracts
+  const sample = 'AcmeCloud runs here. Do not alter myAcmeCloud2 or https://AcmeCloud.example.com/a or AcmeCloud@example.com or `AcmeCloud` or LegacyGate.';
+  const checked = normalizeTextWithConcepts(sample, concepts, { category: 'product', title: 'Architecture' });
+  assert.ok(checked.text.startsWith('acme-cloud runs here.'));
+  assert.ok(checked.text.includes('myAcmeCloud2'));
+  assert.ok(checked.text.includes('https://AcmeCloud.example.com/a'));
+  assert.ok(checked.text.includes('AcmeCloud@example.com'));
+  assert.ok(checked.text.includes('`AcmeCloud`'));
+  assert.ok(checked.text.includes('LegacyGate'));
+  assert.equal(checked.totalReplacements, 1);
+  assert.equal(checked.totalFlags, 1);
+
+  const legalChecked = normalizeTextWithConcepts('AcmeCloud services agreement.', concepts, {
+    category: 'legal',
+    title: 'Executed MSA - Client Alpha',
+  });
+  assert.equal(legalChecked.text, 'AcmeCloud services agreement.');
+  assert.equal(legalChecked.protectedDoc, true);
+  assert.equal(legalChecked.totalFlags, 1);
+
+  // Local Firestore mode + alias-expanded search
+  const kbDb = makeFakeDb();
+  await kbDb.write('company_concepts/con_acme', concepts[0]);
+  await upsertCompanySource(kbDb, {
+    title: 'acme-cloud Platform Spec',
+    category: 'product',
+    knowledgeLayer: 'core',
+    content: 'The acme-cloud API enforces TLS 1.3.',
+  });
+  const expanded = expandQueryWithConcepts('AcmeCloud TLS', concepts);
+  assert.ok(expanded.expandedQuery.includes('acme-cloud'));
+  const searchHits = await searchCompanyKnowledge(kbDb, { query: 'AcmeCloud TLS' });
+  assert.equal(searchHits.length, 1);
+  assert.equal(searchHits[0].title, 'acme-cloud Platform Spec');
+
+  const outLocal = makeStream();
+  const errLocal = makeStream();
+  assert.equal(await kbConceptsMain(['list', '--json'], { kbDb, stdout: outLocal, stderr: errLocal }), 0);
+  const localPayload = JSON.parse(outLocal.text());
+  assert.equal(localPayload.mode, 'firestore-local');
+  assert.equal(localPayload.count, 1);
+  assert.equal(localPayload.concepts[0].canonical, 'acme-cloud');
+
+  // Knowledge Desk Hub client mode (list & check)
+  const fakeHubClient = {
+    listConcepts: async () => ({ ok: true, concepts }),
+  };
+  const outHub = makeStream();
+  assert.equal(await kbConceptsMain(['check', '--text', 'AcmeCloud deploys LegacyGate', '--json'], {
+    client: fakeHubClient,
+    stdout: outHub,
+    stderr: errLocal,
+  }), 0);
+  const hubPayload = JSON.parse(outHub.text());
+  assert.equal(hubPayload.mode, 'knowledge-desk-hub');
+  assert.equal(hubPayload.text, 'acme-cloud deploys LegacyGate');
+  assert.equal(hubPayload.totalReplacements, 1);
+  assert.equal(hubPayload.totalFlags, 1);
 });
