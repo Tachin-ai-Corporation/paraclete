@@ -238,7 +238,8 @@ export async function main(argv, deps = {}) {
     const client = deps.client || createLegalDeskClient({ runtime, url: args.url, fetch: deps.fetch, getIdToken: deps.getIdToken });
 
     if (args.sub === 'snapshot') {
-      const checkGmail = !args.noGmail && (Boolean(deps.gmail) || Boolean(runtime?.instance?.workspace_account));
+      const workspaceAccount = String(runtime?.instance?.workspace?.account || runtime?.instance?.workspace_account || '').trim();
+      const checkGmail = !args.noGmail && (Boolean(deps.gmail) || Boolean(workspaceAccount));
       const [policiesRes, allRes, activeRes, intakeRes, gmailRes] = await Promise.all([
         typeof client.listPolicies === 'function' ? client.listPolicies({}).catch(() => ({ policies: [] })) : Promise.resolve({ policies: [] }),
         client.listMatters({ limit: 200, detail: 'compact' }),
@@ -252,7 +253,7 @@ export async function main(argv, deps = {}) {
           if (!gmail || typeof gmail.listThreads !== 'function') return null;
           const query = `newer_than:${args.days}d -in:drafts -in:sent`;
           const listed = await gmail.listThreads({ query, limit: args.limit });
-          return { query, account: gmail.account || runtime?.instance?.workspace_account || '', capped: Boolean(listed?.capped), threads: listed?.threads || [] };
+          return { query, account: gmail.account || workspaceAccount || '', capped: Boolean(listed?.capped), threads: listed?.threads || [] };
         })(),
       ]);
 
