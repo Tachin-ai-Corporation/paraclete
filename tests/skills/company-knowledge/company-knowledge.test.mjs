@@ -192,6 +192,39 @@ test('kb-status, kb-browse, kb-submit, and kb-feed-inbox route cleanly to Hub an
     assert.equal(ingested.at(-1).driveUrl, 'drive_spec_99');
     assert.equal(ingested.at(-1).engagementId, 'eng_77');
 
+    // Auto-resolve Drive file title when --title is omitted on kb-submit and kb-requests respond,
+    // and fall back gracefully to the raw Drive ref when metadata lookup fails.
+    const fakeDrive = {
+      getMeta: async (id) => {
+        if (id === '1DriveFileIdAbc12345') return { id, name: 'SOC 2 Incident Response Runbook' };
+        throw new Error('not found');
+      },
+    };
+    out = makeStream();
+    assert.equal(await kbSubmitMain([
+      '--drive', 'https://docs.google.com/document/d/1DriveFileIdAbc12345/edit',
+      '--layer', 'core',
+      '--json',
+    ], { runtime, client: fakeHubClient, drive: fakeDrive, stdout: out, stderr: err }), 0);
+    assert.equal(ingested.at(-1).title, 'SOC 2 Incident Response Runbook');
+
+    out = makeStream();
+    assert.equal(await kbSubmitMain([
+      '--drive', '1MissingDriveId99999',
+      '--layer', 'core',
+      '--json',
+    ], { runtime, client: fakeHubClient, drive: fakeDrive, stdout: out, stderr: err }), 0);
+    assert.equal(ingested.at(-1).title, '1MissingDriveId99999');
+
+    out = makeStream();
+    assert.equal(await kbRequestsMain([
+      'respond', 'eng_77',
+      '--drive', 'https://docs.google.com/document/d/1DriveFileIdAbc12345/edit',
+      '--layer', 'core',
+      '--json',
+    ], { runtime, client: fakeHubClient, drive: fakeDrive, stdout: out, stderr: err }), 0);
+    assert.equal(engagementReplies.at(-1).body.items[0].title, 'SOC 2 Incident Response Runbook');
+
     // kb-precedent resolves Hub project from config/addons even without company_knowledge_project in settings
     const hubProjectsSeen = [];
     const addonsHubDb = {

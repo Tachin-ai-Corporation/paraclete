@@ -15,7 +15,7 @@ import { ledgerPath, loadLedger } from '../support-triage/support-ledger.mjs';
 export const USAGE = [
   'Usage: desk-tickets list [--status <s1,s2>] [--inbox <id>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--full] [--url <https://...>] [--json]',
   '       desk-tickets get <ticket-id> [--url <https://...>] [--json]',
-  '       desk-tickets status <ticket-id> --to <status> [--reason "<text>"] [--url <https://...>] [--json]',
+  '       desk-tickets status <ticket-id> --to <status> [--resolution <completed|no_action_needed|duplicate>] [--reason "<text>"] [--url <https://...>] [--json]',
   '       desk-tickets assign <ticket-id> (--to <email> | --unassign) [--url <https://...>] [--json]',
   '       desk-tickets snapshot [--intake <address>] [--our-domain "<d1,d2>"] [--our-addresses "<a,b>"] [--days <n>] [--waiting-hours <n>] [--limit <n>] [--url <https://...>] [--json]',
 ].join('\n');
@@ -23,6 +23,7 @@ export const USAGE = [
 const VALID_STATUSES = new Set([
   'new', 'needs_review', 'open', 'waiting_on_customer', 'reopened', 'escalated', 'resolved', 'spam_quarantine',
 ]);
+const VALID_RESOLUTIONS = new Set(['completed', 'no_action_needed', 'duplicate']);
 const UNTRIAGED_CHECK_STATUSES = new Set(['new', 'reopened', 'open', 'needs_review', 'escalated']);
 const AUTOMATED_QUARANTINE_SENDER = /^(mailer-daemon|postmaster|bounces?|noreply|no-reply|donotreply|do-not-reply|voice-noreply)@/i;
 
@@ -70,6 +71,7 @@ export function parseArgs(argv) {
         limit: { type: 'string' },
         full: { type: 'boolean' },
         to: { type: 'string' },
+        resolution: { type: 'string' },
         reason: { type: 'string' },
         unassign: { type: 'boolean' },
         'our-domain': { type: 'string' },
@@ -152,7 +154,11 @@ export function parseArgs(argv) {
   if (sub === 'status') {
     const to = String(values.to || '').trim().toLowerCase();
     if (!VALID_STATUSES.has(to)) return { error: `--to must be one of ${[...VALID_STATUSES].join(', ')}` };
-    return { ...common, id, to, reason: values.reason ? values.reason.trim() : '' };
+    const resolution = values.resolution ? String(values.resolution).trim().toLowerCase() : '';
+    if (resolution && !VALID_RESOLUTIONS.has(resolution)) {
+      return { error: `--resolution must be one of ${[...VALID_RESOLUTIONS].join(', ')}` };
+    }
+    return { ...common, id, to, resolution, reason: values.reason ? values.reason.trim() : '' };
   }
 
   if (values.unassign && values.to) return { error: 'use either --to or --unassign, not both' };
@@ -317,9 +323,13 @@ export async function main(argv, deps = {}) {
     }
 
     if (args.sub === 'status') {
-      const data = await client.updateTicket(args.id, { status: args.to, ...(args.reason ? { reason: args.reason } : {}) });
+      const data = await client.updateTicket(args.id, {
+        status: args.to,
+        ...(args.resolution ? { resolution: args.resolution } : {}),
+        ...(args.reason ? { reason: args.reason } : {}),
+      });
       if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
-      stdout.write(`Updated ticket ${args.id} status -> ${args.to}.\n`);
+      stdout.write(`Updated ticket ${args.id} status -> ${args.to}${args.resolution ? ` (${args.resolution})` : ''}.\n`);
       return 0;
     }
 

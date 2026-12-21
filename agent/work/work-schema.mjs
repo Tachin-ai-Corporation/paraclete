@@ -170,6 +170,7 @@ export const WORK_SCHEMA = schema('work', 1, {
   _cp_spine: { type: 'array', nullable: true, items: { type: 'object', open: true }, describe: "The checkpoint spine: each checkpoint's outcome, criteria, tasks and verified status" },
   _cp_progress: { type: 'object', open: true, nullable: true, describe: 'Where a running plan stands, for a resume after a crash' },
   _cp_digest: { type: 'string', describe: "A checkpoint's digest, for observability" },
+  phase_timing: { type: 'object', open: true, describe: 'Checkpoint phase timing breakdown (wallMs, taskMs, verifyMs) for observability' },
   _milestone_caveats: { type: 'array', items: { type: 'string' } },
   _brief: { type: 'object', open: true, nullable: true, describe: "The prefrontal's analysis of the work" },
   _accumulated_context: { type: 'string', describe: 'One block per decide iteration' },

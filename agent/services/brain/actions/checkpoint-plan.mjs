@@ -303,6 +303,10 @@ export async function handleCheckpointPlan(ctx, deps) {
   // ---- The prefrontal structures the plan ----
   if (!checkpoints || checkpoints.length === 0) {
     log('INFO', 'checkpoint_plan: no usable plan from the cortex; asking the prefrontal to structure one');
+    const routineHint = envelope?.source_meta?.responsibility_id
+      ? 'This is a scheduled routine responsibility pass. Keep the plan compact (prefer 1-2 checkpoints: parallel read-only gather, then conditional action/report) and proactively assign a shared parallel_group plus tier "fast" to contiguous strictly independent read-only inspection tasks.'
+      : '';
+    const mergedConstraints = [decision.constraints || '', routineHint].filter(Boolean).join('\n');
     try {
       const res = await askPlanner(planInstruction({
         goal: decision.goal || decision.instruction || decision.reasoning || envelope.instruction,
@@ -311,7 +315,7 @@ export async function handleCheckpointPlan(ctx, deps) {
         capabilityMap,
         idRule,
         processHint,
-        constraints: decision.constraints || '',
+        constraints: mergedConstraints,
         priorResults,
       }));
       if (res?.success && res.output) {

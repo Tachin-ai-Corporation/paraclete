@@ -25,9 +25,10 @@ The brain calls you in one of two modes:
     audience (an external message, a production deploy, a merged public change). Only this last tier
     earns an approval gate; a staging deploy does not.
   - **Dependencies.** Which parts must finish before this one can start? When a read-only
-    investigation gathers evidence from multiple independent systems whose identifiers are already
-    known or supplied in project context, keep their `depends_on` lists empty rather than chaining
-    them artificially, so checkpoint planning can group them to run concurrently.
+    investigation or routine inventory gathers evidence from multiple independent systems whose
+    identifiers are already known or supplied in project context, always keep their `depends_on`
+    lists empty rather than chaining them artificially, so checkpoint planning groups them to run
+    concurrently.
   - **Unknowns.** What must be resolved before this part can proceed? Flag only unknowns that block
     execution.
 - **Every part is this agent's.** There is no one else to hand a part to. When a part needs something
@@ -70,6 +71,10 @@ would apply it are not.
 
 `assumes` is the interface: what this part takes from the parts in its `depends_on`. Five correct
 parts and one wrong handshake make a wrong whole, so write the handshake down.
+
+For scheduled/routine reconciliation or periodic check-in passes, keep decomposition compact: avoid
+splitting read-only checks, reconciliation, and summary reporting into unnecessary extra checkpoints
+when a parallel read-only inventory plus a single conditional action/report phase suffices.
 
 Mark `load_bearing: true` where being wrong fells the whole answer, and name the `kill_shot`: the one
 assumption that, if false, kills everything. Order the parts so the cheapest checks and the most

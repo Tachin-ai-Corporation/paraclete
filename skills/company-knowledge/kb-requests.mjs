@@ -8,6 +8,7 @@ import { basename, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
+import { createDriveClient, parseDriveLink } from '../../agent/providers/drive.mjs';
 import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
 import { normalizeCategory, normalizeLayer } from '../../agent/work/company-knowledge.mjs';
 
@@ -120,6 +121,21 @@ function readLocalAttachment(filePath, deps = {}) {
   return { filename, contentBase64: buf.toString('base64'), text };
 }
 
+async function resolveDriveTitle(driveRef, { runtime = null, drive = null } = {}) {
+  const fileId = parseDriveLink(driveRef);
+  if (!fileId) return '';
+  try {
+    const client = drive || (runtime?.instance && runtime?.getAccessToken
+      ? createDriveClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch })
+      : null);
+    if (!client || typeof client.getMeta !== 'function') return '';
+    const meta = await client.getMeta(fileId);
+    return String(meta?.name || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Entry point for `kb-requests`.
  *
@@ -172,8 +188,12 @@ export async function main(argv, deps = {}) {
     }
 
     const attached = args.file ? readLocalAttachment(args.file, deps) : null;
+    let resolvedTitle = args.title;
+    if (args.drive && !resolvedTitle) {
+      resolvedTitle = await resolveDriveTitle(args.drive, { runtime, drive: deps.drive });
+    }
     const item = {
-      title: args.title || attached?.filename || args.drive || 'Agent Update',
+      title: resolvedTitle || attached?.filename || args.drive || 'Agent Update',
       content: args.text || attached?.text || args.answer || '',
       ...(attached ? { filename: attached.filename, contentBase64: attached.contentBase64 } : {}),
       ...(args.drive ? { driveUrl: args.drive } : {}),

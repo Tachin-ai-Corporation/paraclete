@@ -157,6 +157,10 @@ when the work truly needs a phase gate:
   checkpoint 1 (so verified evidence is committed and preserved), and report authoring in checkpoint 2
   (so a retry on report authoring never discards or re-runs finished probes).
 
+For routine scheduled reconciliations and periodic check-ins, prefer **1–2 checkpoints** (a single
+checkpoint when read-only/quiet, or parallel read-only gather followed by one conditional
+action/report checkpoint) rather than 3–4 serial checkpoints.
+
 Do not create a new checkpoint for:
 
 - reading before writing within the same work: read then change is two tasks, not two checkpoints;
@@ -289,12 +293,12 @@ is how a later edit destroys content.
 
 Tasks run **serially** on the **strong** tier by default. Opt in only when the task genuinely qualifies; the executor enforces deterministic safety fences at runtime and automatically falls back to serial or escalates to the strong tier if anything is unsafe or fails.
 
-- **`parallel_group` (optional string):** Assign the same `parallel_group` label (e.g. `"gather"`) ONLY to contiguous tasks inside one checkpoint that are **strictly read-only and mutually independent** — for example, auditing three separate systems (app state, mail routing, Drive runbooks) in parallel before a later task or checkpoint synthesizes them. Never assign `parallel_group` when:
+- **`parallel_group` (optional string):** **Proactively** assign the same `parallel_group` label (e.g. `"gather"`) whenever **2 or more** contiguous tasks inside one checkpoint are **strictly read-only and mutually independent** — for example, auditing separate systems (app state, mail routing, Drive runbooks) in parallel before a later task or checkpoint synthesizes them. Never assign `parallel_group` when:
   - any task modifies files, git state, external systems, or deploys/publishes;
   - task B depends on any identifier, finding, or file produced by task A;
   - a task is an `approval_gate`.
 - **`writes` (optional string array):** Whenever a task writes files in the mission's working tree, list the relative filenames it writes (e.g. `["investigation-report.md"]`) so the executor can verify disjoint targets.
-- **`tier` (optional `"strong" | "fast"`, default `"strong"`):** Leave omitted (or `"strong"`) for analysis, root-cause diagnosis, code edits, complex multi-step tool use, or report authoring. Set `"tier": "fast"` only for straightforward mechanical reads, directory/resource listings, or simple lookups that do not require deep reasoning. If a `"fast"` task fails its first attempt, the executor automatically escalates its retry to `"strong"`.
+- **`tier` (optional `"strong" | "fast"`, default `"strong"`):** Leave omitted (or `"strong"`) for analysis, root-cause diagnosis, code edits, complex multi-step tool use, or report authoring. Set `"tier": "fast"` for straightforward mechanical read-only listings, snapshots, or simple lookups that do not require deep reasoning. If a `"fast"` task fails its first attempt, the executor automatically escalates its retry to `"strong"`.
 
 ### One-task plans are valid
 
