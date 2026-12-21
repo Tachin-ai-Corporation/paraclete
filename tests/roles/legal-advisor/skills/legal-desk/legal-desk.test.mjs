@@ -221,4 +221,70 @@ describe('legal-desk skill CLIs', () => {
     assert.equal(calls[2].method, 'addNote');
     assert.equal(calls[2].arg.b.body, '### Counsel Note\nVerified $225,000 figure against Exhibit A.');
   });
+
+  test('legal-matters snapshot detects quiet vs actionable queues and supports --resolution and closed-matter obligation filters', async () => {
+    const calls = [];
+    let matters = [
+      { id: 'm1', matterNumber: 'MAT-1001', status: 'needs_counsel', gmailThreadId: 't_existing' },
+      { id: 'm2', matterNumber: 'MAT-1002', status: 'quarantine', requester: { email: 'noreply@example.com' } },
+    ];
+    let threads = [
+      { id: 't_existing', messages: [{ from: 'partner@example.org', subject: 'Existing' }] },
+      { id: 't_auto', messages: [{ from: 'mailer-daemon@example.org', autoSubmitted: 'auto-generated', subject: 'Bounce' }] },
+    ];
+    const client = {
+      listPolicies: async () => ({ policies: [{ id: 'pol_1', name: 'Redline Gate', enabled: true }] }),
+      listMatters: async (q) => {
+        if (q?.status) {
+          const allowed = new Set(String(q.status).split(','));
+          return { matters: matters.filter((m) => allowed.has(m.status)) };
+        }
+        return { matters };
+      },
+      getIntakeConfig: async () => ({ intakeAddress: 'legal@example.org', watchedMailbox: 'legal-agent@example.org' }),
+      updateMatter: async (id, b) => { calls.push({ method: 'updateMatter', id, b }); return { ok: true }; },
+      listObligations: async (q) => { calls.push({ method: 'listObligations', q }); return { obligations: [{ id: 'obl_1', kind: 'renewal', status: 'active', title: 'Renewal', matterNumber: 'MAT-1001', matterStatus: 'needs_counsel', dueDate: '2027-01-31' }] }; },
+    };
+    const gmail = {
+      account: 'legal-agent@example.org',
+      listThreads: async () => ({ threads, capped: false }),
+    };
+
+    const quiet = await run(legalMatters, ['snapshot', '--json'], { client, gmail });
+    assert.equal(quiet.code, 0);
+    const qJson = JSON.parse(quiet.out);
+    assert.equal(qJson.actionable, false);
+    assert.equal(qJson.quietQueue, true);
+    assert.equal(qJson.needsCounselCount, 1);
+    assert.equal(qJson.unsyncedGmailThreads.length, 0);
+
+    threads = [...threads, { id: 't_new', messages: [{ from: 'counsel@example.org', subject: 'New MSA' }] }];
+    const withMail = await run(legalMatters, ['snapshot', '--json'], { client, gmail });
+    assert.equal(withMail.code, 0);
+    const mJson = JSON.parse(withMail.out);
+    assert.equal(mJson.actionable, true);
+    assert.equal(mJson.quietQueue, false);
+    assert.equal(mJson.unsyncedGmailThreads.length, 1);
+    assert.equal(mJson.unsyncedGmailThreads[0].id, 't_new');
+
+    matters = [...matters, { id: 'm3', matterNumber: 'MAT-1003', status: 'new' }];
+    const withMatter = await run(legalMatters, ['snapshot', '--no-gmail', '--json'], { client, gmail });
+    assert.equal(withMatter.code, 0);
+    assert.equal(JSON.parse(withMatter.out).actionable, true);
+
+    const statusRes = await run(legalMatters, ['status', 'm1', '--to', 'closed', '--resolution', 'no_action_needed', '--json'], { client });
+    assert.equal(statusRes.code, 0);
+    assert.deepEqual(calls[0].b, { status: 'closed', resolution: 'no_action_needed' });
+
+    const badRes = await run(legalMatters, ['status', 'm1', '--to', 'closed', '--resolution', 'invalid'], { client });
+    assert.equal(badRes.code, 2);
+
+    const oblList = await run(legalObligations, ['list', '--days', '90', '--exclude-closed-matters'], { client });
+    assert.equal(oblList.code, 0);
+    assert.equal(calls[1].q.excludeClosedMatters, true);
+    assert.ok(oblList.out.includes('[MAT-1001:needs_counsel]'));
+
+    const oblConflict = await run(legalObligations, ['list', '--exclude-closed-matters', '--include-closed-matters'], { client });
+    assert.equal(oblConflict.code, 2);
+  });
 });

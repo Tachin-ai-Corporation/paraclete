@@ -11,7 +11,7 @@ import { createSheetsClient, tabRange } from '../../../../agent/providers/worksp
 import { createLegalDeskClient } from '../../../../agent/providers/legal-desk.mjs';
 
 export const USAGE = [
-  'Usage: legal-obligations list [--matter <id>] [--kind <obligation|renewal|dsar_deadline|litigation_hold|filing>] [--status <active|upcoming|satisfied|waived|hold_active|hold_released>] [--days <n>] [--q "<search>"] [--url <https://...>] [--json]',
+  'Usage: legal-obligations list [--matter <id>] [--kind <obligation|renewal|dsar_deadline|litigation_hold|filing>] [--status <active|upcoming|satisfied|waived|hold_active|hold_released>] [--days <n>] [--exclude-closed-matters | --include-closed-matters] [--q "<search>"] [--url <https://...>] [--json]',
   '       legal-obligations add --title "<title>" --kind <obligation|renewal|dsar_deadline|litigation_hold|filing> [--matter <id>] [--party "<party>"] [--section "<sec>"] [--due-date <YYYY-MM-DD>] [--notice-date <YYYY-MM-DD>] [--trigger-rule "<rule>"] [--custodians "<a,b>"] [--quote "<exact-quote>"] [--sheet-id <id>] [--url <https://...>] [--json]',
   '       legal-obligations update <obligation-id> [--status <active|upcoming|satisfied|waived|hold_active|hold_released>] [--notes "<text>"] [--url <https://...>] [--json]',
   '       legal-obligations conflicts --query "<custodian-or-entity-or-email>" [--url <https://...>] [--json]',
@@ -44,6 +44,8 @@ export function parseArgs(argv) {
         kind: { type: 'string' },
         status: { type: 'string' },
         days: { type: 'string' },
+        'exclude-closed-matters': { type: 'boolean' },
+        'include-closed-matters': { type: 'boolean' },
         q: { type: 'string' },
         title: { type: 'string' },
         party: { type: 'string' },
@@ -81,12 +83,17 @@ export function parseArgs(argv) {
       days = Number(values.days);
       if (!Number.isInteger(days) || days < 1 || days > 3650) return { error: '--days must be 1..3650' };
     }
+    if (values['exclude-closed-matters'] && values['include-closed-matters']) {
+      return { error: 'use either --exclude-closed-matters or --include-closed-matters, not both' };
+    }
     return {
       ...common,
       matterId: values.matter ? values.matter.trim() : '',
       kind: values.kind ? values.kind.toLowerCase() : '',
       status: values.status ? values.status.toLowerCase() : '',
       days,
+      excludeClosedMatters: values['exclude-closed-matters'] === true,
+      includeClosedMatters: values['include-closed-matters'] === true,
       q: values.q ? values.q.trim() : '',
     };
   }
@@ -149,8 +156,14 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
-    const needsRuntime = (!deps.client && !args.url) || (args.sub === 'add' && args.sheetId && !deps.sheets);
-    const runtime = deps.runtime || (needsRuntime ? createCliRuntime({ stderr }) : null);
+    let runtime = deps.runtime || null;
+    if (!runtime && ((!deps.client) || (args.sub === 'add' && args.sheetId && !deps.sheets))) {
+      if (!args.url || (args.sub === 'add' && args.sheetId && !deps.sheets)) {
+        runtime = createCliRuntime({ stderr });
+      } else {
+        try { runtime = createCliRuntime({ stderr }); } catch { runtime = null; }
+      }
+    }
     const client = deps.client || createLegalDeskClient({ runtime, url: args.url, fetch: deps.fetch, getIdToken: deps.getIdToken });
 
     if (args.sub === 'list') {
@@ -159,6 +172,8 @@ export async function main(argv, deps = {}) {
         kind: args.kind,
         status: args.status,
         days: args.days,
+        ...(args.excludeClosedMatters ? { excludeClosedMatters: true } : {}),
+        ...(args.includeClosedMatters ? { includeClosedMatters: true } : {}),
         q: args.q,
       });
       if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
@@ -166,7 +181,10 @@ export async function main(argv, deps = {}) {
       if (!rows.length) { stdout.write('No matching obligations or holds.\n'); return 0; }
       stdout.write(`Obligations & Holds (${rows.length}):\n`);
       for (const o of rows) {
-        stdout.write(`- ${o.id} [${o.kind}/${o.status}] ${o.title} (due=${o.noticeDate || o.dueDate || 'event-based'})\n`);
+        const parentTag = o.matterNumber || o.matterStatus
+          ? ` [${o.matterNumber || 'matter'}:${o.matterStatus || 'unknown'}${o.matterResolution ? `/${o.matterResolution}` : ''}]`
+          : '';
+        stdout.write(`- ${o.id} [${o.kind}/${o.status}]${parentTag} ${o.title} (due=${o.noticeDate || o.dueDate || 'event-based'})\n`);
       }
       return 0;
     }

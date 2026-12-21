@@ -10,7 +10,7 @@ import { main as kbSyncMain } from '../../../skills/company-knowledge/kb-sync.mj
 import { main as kbStatusMain } from '../../../skills/company-knowledge/kb-status.mjs';
 import { main as kbBrowseMain } from '../../../skills/company-knowledge/kb-browse.mjs';
 import { main as kbSubmitMain } from '../../../skills/company-knowledge/kb-submit.mjs';
-import { main as kbFeedInboxMain } from '../../../skills/company-knowledge/kb-feed-inbox.mjs';
+import { isHoldingAckReply, main as kbFeedInboxMain } from '../../../skills/company-knowledge/kb-feed-inbox.mjs';
 import { main as kbRequestsMain } from '../../../skills/company-knowledge/kb-requests.mjs';
 import { main as kbConceptsMain } from '../../../skills/company-knowledge/kb-concepts.mjs';
 import {
@@ -384,4 +384,13 @@ test('kb-concepts CLI and concept helpers normalize text, protect scopes/contrac
   assert.equal(hubPayload.text, 'acme-cloud deploys LegacyGate');
   assert.equal(hubPayload.totalReplacements, 1);
   assert.equal(hubPayload.totalFlags, 1);
+});
+
+test('isHoldingAckReply skips short conversational check-in acks while preserving substantive updates', () => {
+  assert.equal(isHoldingAckReply({ text: 'On it! Checking recent legal updates for eng_88d086c7-2.' }), true);
+  assert.equal(isHoldingAckReply({ text: 'Diving into eng_1f31ca51-5 now. Will update you shortly.' }), true);
+  assert.equal(isHoldingAckReply({ text: 'Got it, looking into that.' }), true);
+  assert.equal(isHoldingAckReply({ text: 'On it! See https://docs.google.com/document/d/abc for the draft.' }), false);
+  assert.equal(isHoldingAckReply({ text: 'On it!', attachments: [{ filename: 'policy.pdf' }] }), false);
+  assert.equal(isHoldingAckReply({ text: 'Updated Acme Corp pricing schedule with 20% share terms and 210-day renewal notice. No active litigation holds.' }), false);
 });

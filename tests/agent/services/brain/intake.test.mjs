@@ -12,7 +12,7 @@ import { createVertexText } from '../../../../agent/providers/vertex-text.mjs';
 import { createEnvelopeStore } from '../../../../agent/services/brain/envelope-store.mjs';
 import { createGatewayClient } from '../../../../agent/services/brain/gateway-client.mjs';
 import { brainSettings } from '../../../../agent/services/brain/settings.mjs';
-import { createIntake, MAX_INTAKE_ATTEMPTS, RESPOND_READS } from '../../../../agent/services/brain/intake.mjs';
+import { createIntake, isAutomatedIntake, MAX_INTAKE_ATTEMPTS, RESPOND_READS } from '../../../../agent/services/brain/intake.mjs';
 import { startFakeGateway } from './fake-gateway.mjs';
 import { writeIntake } from './harness.mjs';
 
@@ -290,4 +290,14 @@ test('Decision2 fast-paths clear new_mission, continue, and cancel without calli
   } finally {
     await t.stop();
   }
+});
+
+test('isAutomatedIntake suppresses quick-acks for structured peer-agent engagement pings', () => {
+  assert.equal(isAutomatedIntake({ id: 'i-dashboard-m-kb-engage-eng_123', source: 'dashboard', source_meta: {} }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-1', source: 'dashboard', source_meta: { address: { channel: 'dashboard', thread: 't-kb-engage-feeder_agent_a' } } }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-2', source: 'dashboard', source_meta: { channel_msg_id: 'm-kb-engage-eng_abc' } }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-3', source: 'dashboard', source_meta: { peer_agent: true } }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-4', source: 'dashboard', source_meta: { sender_type: 'agent' } }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-5', source: 'dashboard', source_meta: { kind: 'kb_engagement' } }), true);
+  assert.equal(isAutomatedIntake({ id: 'i-human', source: 'dashboard', source_meta: { sender: 'alice@example.com', address: { channel: 'dashboard', thread: 't-human-1' } } }), false);
 });

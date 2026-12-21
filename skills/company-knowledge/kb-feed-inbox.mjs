@@ -82,6 +82,28 @@ function saveLedger(path, ledger) {
   renameSync(`${path}.tmp`, path);
 }
 
+const HOLDING_ACK_RE = /^(?:on it|got it|checking|diving into|working on|looking into|acknowledged|starting|will update|jumping right)\b/i;
+
+/**
+ * True when a message is a short conversational holding/ack reply (e.g. "On it! Checking eng_...")
+ * with no links or attachments, which must never pollute the Knowledge Hub intake queue.
+ *
+ * @param {object} msg
+ * @returns {boolean}
+ */
+export function isHoldingAckReply(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  if (Array.isArray(msg.attachments) && msg.attachments.length > 0) return false;
+  const body = String(msg.text || msg.snippet || '').trim();
+  if (!body || body.length >= 240) return false;
+  if (/https?:\/\//i.test(body)) return false;
+  if (HOLDING_ACK_RE.test(body)) return true;
+  if (/\beng_[0-9a-f-]{6,}\b/i.test(body) && /\b(?:check(?:ing)?|ack|on it|working|diving|looking|update you)\b/i.test(body)) {
+    return true;
+  }
+  return false;
+}
+
 function isAutomated(msg, selfAccount) {
   const auto = String(msg?.autoSubmitted || '').toLowerCase();
   const prec = String(msg?.precedence || '').toLowerCase();
@@ -141,7 +163,7 @@ export async function main(argv, deps = {}) {
     for (const stub of stubs) {
       if (ledger.seen[stub.id]) { skipped += 1; continue; }
       const msg = await gmail.getMessage(stub.id);
-      if (isAutomated(msg, gmail.account)) {
+      if (isAutomated(msg, gmail.account) || isHoldingAckReply(msg)) {
         skipped += 1;
         if (!args.dryRun) ledger.seen[stub.id] = { skipped: true, at: new Date().toISOString() };
         continue;

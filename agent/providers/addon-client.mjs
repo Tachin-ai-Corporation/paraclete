@@ -116,43 +116,65 @@ export async function resolveAddonConfig({
       if (direct) break;
     }
   }
-  if (direct) return { apiUrl: direct, webUrl: direct, customDomain: null };
 
   if (runtime?.db && runtime?.collections?.config) {
     const pickEntry = (doc) => {
       const entry = doc?.[addonKey];
       if (!entry || typeof entry !== 'object' || entry.installed !== true) return null;
+      const workerUrl = cleanUrl(entry.worker_url || '');
       const apiUrl = cleanUrl(entry.worker_url || entry.api_url || entry.default_url || entry.url || '');
       const webUrl = cleanUrl(entry.url || entry.default_url || entry.worker_url || '') || null;
+      const defaultUrl = cleanUrl(entry.default_url || '');
       const customDomain = typeof entry.custom_domain === 'string' && entry.custom_domain.trim()
         ? entry.custom_domain.trim()
         : null;
-      return apiUrl ? { apiUrl, webUrl, customDomain } : null;
+      const customDomainUrl = customDomain ? cleanUrl(`https://${customDomain}`) : '';
+      return apiUrl ? { apiUrl, webUrl, workerUrl, defaultUrl, customDomain, customDomainUrl } : null;
     };
 
-    const doc = await runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null);
-    const localHit = pickEntry(doc);
-    if (localHit) return localHit;
+    const resolveFromDb = async () => {
+      const doc = await runtime.db.read(`${runtime.collections.config}/addons`).catch(() => null);
+      const localHit = pickEntry(doc);
+      if (localHit) return localHit;
 
-    // Cross-project hub lookup when company_knowledge_project points to a central Knowledge Hub
-    if (addonKey === 'knowledge_desk' && typeof runtime.db.forProject === 'function') {
-      const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
-      const hubProject = String(settingsDoc?.company_knowledge_project || '').trim();
-      if (hubProject && hubProject !== runtime.instance?.project) {
-        const hubDoc = await runtime.db.forProject(hubProject).read(`${runtime.collections.config}/addons`).catch(() => null);
-        const hubHit = pickEntry(hubDoc);
-        if (hubHit) return hubHit;
+      // Cross-project hub lookup when company_knowledge_project points to a central Knowledge Hub
+      if (addonKey === 'knowledge_desk' && typeof runtime.db.forProject === 'function') {
+        const settingsDoc = await runtime.db.read(`${runtime.collections.config}/settings`).catch(() => null);
+        const hubProject = String(settingsDoc?.company_knowledge_project || '').trim();
+        if (hubProject && hubProject !== runtime.instance?.project) {
+          const hubDoc = await runtime.db.forProject(hubProject).read(`${runtime.collections.config}/addons`).catch(() => null);
+          const hubHit = pickEntry(hubDoc);
+          if (hubHit) return hubHit;
+        }
+        const discovered = await discoverKnowledgeHubProject({
+          db: runtime.db,
+          getAccessToken: runtime.getAccessToken,
+          fetch: runtime.fetch,
+          localProject: runtime.instance?.project || '',
+        }).catch(() => null);
+        const discHit = discovered ? pickEntry(discovered.addons) : null;
+        if (discHit) return discHit;
       }
-      const discovered = await discoverKnowledgeHubProject({
-        db: runtime.db,
-        getAccessToken: runtime.getAccessToken,
-        fetch: runtime.fetch,
-        localProject: runtime.instance?.project || '',
-      }).catch(() => null);
-      const discHit = discovered ? pickEntry(discovered.addons) : null;
-      if (discHit) return discHit;
+      return null;
+    };
+
+    const hit = await resolveFromDb().catch(() => null);
+    if (direct) {
+      if (
+        hit?.workerUrl
+        && direct !== hit.workerUrl
+        && [hit.webUrl, hit.defaultUrl, hit.customDomainUrl].filter(Boolean).includes(direct)
+      ) {
+        return { apiUrl: hit.workerUrl, webUrl: direct, customDomain: hit.customDomain };
+      }
+      return { apiUrl: direct, webUrl: direct, customDomain: null };
+    }
+    if (hit) {
+      return { apiUrl: hit.apiUrl, webUrl: hit.webUrl, customDomain: hit.customDomain };
     }
   }
+
+  if (direct) return { apiUrl: direct, webUrl: direct, customDomain: null };
 
   throw new Error(
     `${label} add-on is not configured in config/addons; install paraclete-${addonKey.replace(/_/g, '-')} or pass --url <https://...>`,
@@ -284,7 +306,10 @@ export function createAddonHttpClient({
       }
       if (!res.ok) {
         const msg = parsed?.error || parsed?.message || text || `HTTP ${res.status}`;
-        throw new Error(`${label} ${method} ${path} failed (${res.status}): ${msg}`);
+        const iapHint = res.status === 401 && /Invalid IAP credentials|Invalid JWT audience/i.test(String(msg))
+          ? " (hint: omit --url to use the configured OIDC worker endpoint, or pass the add-on's *-worker URL instead of the IAP web portal URL)"
+          : '';
+        throw new Error(`${label} ${method} ${path} failed (${res.status}): ${msg}${iapHint}`);
       }
       return parsed ?? { ok: true };
     }

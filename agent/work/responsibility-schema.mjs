@@ -88,6 +88,27 @@ export const RESPONSIBILITY_SCHEMA = {
         type: 'boolean', default: false,
         describe: 'A person may ask the agent to run this out of turn',
       },
+      probe: {
+        type: 'object', nullable: true,
+        describe: 'Optional deterministic pre-check CLI run before a scheduled firing wakes the brain. '
+          + 'Exit 0 with JSON {"actionable": false} (or {"quietQueue": true}) skips creating a mission; '
+          + 'any error, timeout, or actionable output fails open to a normal mission. Ignored for manual triggers.',
+        properties: {
+          command: {
+            type: 'string', required: true, pattern: /^[a-z0-9][a-z0-9-]{0,63}$/,
+            describe: 'Launcher command name under /opt/paraclete/bin (no paths or shell syntax)',
+          },
+          args: {
+            type: 'array', default: [],
+            items: { type: 'string', maxLength: 200 },
+            describe: 'Literal argv entries passed with shell: false',
+          },
+          timeout_seconds: {
+            type: 'integer', default: 20, min: 1, max: 60,
+            describe: 'Maximum runtime before failing open to a normal mission',
+          },
+        },
+      },
       locked: {
         type: 'boolean', default: false,
         describe: 'Installed upkeep: no edit by the agent or the dashboard may override or disable it. It '

@@ -91,4 +91,56 @@ describe('addon-client', () => {
     );
     assert.equal(postCalls, 1);
   });
+
+  test('resolveAddonConfig remaps IAP web/custom-domain --url override to worker_url and appends 401 IAP hint', async () => {
+    const db = fakeDb();
+    await db.write('config/addons', {
+      legal_desk: {
+        installed: true,
+        default_url: 'https://legal-ui.example.com',
+        worker_url: 'https://legal-worker.example.com',
+        url: 'https://legal-ui.example.com',
+        custom_domain: 'legal.example.com',
+      },
+    });
+    const runtime = { db, collections: { config: 'config' } };
+
+    const remappedWeb = await resolveAddonConfig({
+      addonKey: 'legal_desk',
+      label: 'Legal Desk',
+      runtime,
+      urlOverride: 'https://legal-ui.example.com',
+    });
+    assert.equal(remappedWeb.apiUrl, 'https://legal-worker.example.com');
+    assert.equal(remappedWeb.webUrl, 'https://legal-ui.example.com');
+
+    const remappedDomain = await resolveAddonConfig({
+      addonKey: 'legal_desk',
+      label: 'Legal Desk',
+      runtime,
+      urlOverride: 'https://legal.example.com',
+    });
+    assert.equal(remappedDomain.apiUrl, 'https://legal-worker.example.com');
+
+    const unknown = await resolveAddonConfig({
+      addonKey: 'legal_desk',
+      label: 'Legal Desk',
+      runtime,
+      urlOverride: 'https://custom-staging.example.com',
+    });
+    assert.equal(unknown.apiUrl, 'https://custom-staging.example.com');
+
+    const fakeFetch = async () => new Response('Invalid IAP credentials: Invalid bearer token. Invalid JWT audience.', { status: 401 });
+    const client = createAddonHttpClient({
+      addonKey: 'legal_desk',
+      label: 'Legal Desk',
+      url: 'https://custom-staging.example.com',
+      fetch: fakeFetch,
+      getIdToken: async () => 'tok',
+    });
+    await assert.rejects(
+      () => client.request('GET', '/api/v1/obligations'),
+      /hint: omit --url to use the configured OIDC worker endpoint/,
+    );
+  });
 });
