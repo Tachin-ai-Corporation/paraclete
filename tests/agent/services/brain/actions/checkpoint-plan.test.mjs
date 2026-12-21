@@ -228,6 +228,23 @@ describe('a memory-scoped mission is planned by code, as one pass', () => {
     await handleCheckpointPlan(ctxFor({ id: 'm-other', instruction: 'Do the task' }, fourCheckpointPlan), deps);
     assert.equal(calls.executeCheckpoints[0].checkpoints.length, 4);
   });
+
+  it('adds a compact parallel planning hint for scheduled responsibility missions only', async () => {
+    const scheduled = mockDeps();
+    await handleCheckpointPlan(ctxFor(
+      { id: 'm-sched', instruction: 'Run daily check', source_meta: { responsibility_id: 'r-daily-check' } },
+      { goal: 'Run daily check' },
+    ), scheduled.deps);
+    assert.match(scheduled.calls.callAgent[0].payload.instruction, /scheduled routine responsibility pass/i);
+    assert.match(scheduled.calls.callAgent[0].payload.instruction, /parallel_group/i);
+
+    const normal = mockDeps();
+    await handleCheckpointPlan(ctxFor(
+      { id: 'm-manual', instruction: 'Run manual check' },
+      { goal: 'Run manual check' },
+    ), normal.deps);
+    assert.doesNotMatch(normal.calls.callAgent[0].payload.instruction, /scheduled routine responsibility pass/i);
+  });
 });
 
 describe('guards around a run', () => {

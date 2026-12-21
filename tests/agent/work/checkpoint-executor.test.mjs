@@ -889,6 +889,10 @@ describe('parallel task execution and task-level tiering', () => {
     assert.match(out.results[1].result, /Gmail routing findings/);
     const [cp] = w.db.ofType('C');
     assert.equal(cp.children.length, 2, 'both task envelopes attached atomically to the checkpoint');
+    assert.equal(typeof cp.phase_timing?.wallMs, 'number');
+    assert.equal(typeof cp.phase_timing?.taskMs, 'number');
+    assert.equal(typeof cp.phase_timing?.verifyMs, 'number');
+    assert.ok(cp.phase_timing.wallMs >= cp.phase_timing.taskMs);
   });
 
   it('forwards tier=fast on Attempt 1 and escalates to tier=strong on retry', async () => {

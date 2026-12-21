@@ -7,6 +7,7 @@ import { basename, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../agent/cli/cli-runtime.mjs';
+import { createDriveClient, parseDriveLink } from '../../agent/providers/drive.mjs';
 import { readDocument } from '../../agent/files/readers.mjs';
 import { createRunner } from '../../agent/files/runner.mjs';
 import { createKnowledgeDeskClient, resolveKnowledgeDeskConfig } from '../../agent/providers/knowledge-desk.mjs';
@@ -52,12 +53,14 @@ export function parseArgs(argv) {
   if (!isQa && !v.text && !v.file && !v.drive) {
     return { error: 'provide --text, --file, --drive, or (--question and --answer)' };
   }
+  const explicitTitle = Boolean(v.title && v.title.trim());
   const title = (v.title || v.question || (v.file ? basename(v.file) : (v.drive || ''))).trim();
   if (!title) return { error: '--title is required' };
   const layer = v.layer ? normalizeLayer(v.layer, '') : '';
   if (v.layer && !layer) return { error: '--layer must be core or pulse' };
   return {
     title,
+    explicitTitle,
     text: v.text || '',
     file: v.file || '',
     drive: v.drive || '',
@@ -85,6 +88,21 @@ async function readLocalFileText(filePath, deps = {}) {
   return doc.text || '';
 }
 
+async function resolveDriveTitle(driveRef, { runtime = null, drive = null } = {}) {
+  const fileId = parseDriveLink(driveRef);
+  if (!fileId) return '';
+  try {
+    const client = drive || (runtime?.instance && runtime?.getAccessToken
+      ? createDriveClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch })
+      : null);
+    if (!client || typeof client.getMeta !== 'function') return '';
+    const meta = await client.getMeta(fileId);
+    return String(meta?.name || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function main(argv, deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
@@ -95,7 +113,12 @@ export async function main(argv, deps = {}) {
   try {
     const runtime = deps.runtime || createCliRuntime({ stderr });
     const content = args.file ? await readLocalFileText(args.file, deps) : args.text;
-    const category = normalizeCategory(args.category || args.title, 'general');
+    let resolvedTitle = args.title;
+    if (args.drive && !args.explicitTitle) {
+      const driveTitle = await resolveDriveTitle(args.drive, { runtime, drive: deps.drive });
+      if (driveTitle) resolvedTitle = driveTitle;
+    }
+    const category = normalizeCategory(args.category || resolvedTitle, 'general');
     const originAgent = runtime.instance?.agent_name || runtime.instance?.role || 'paraclete-agent';
 
     let hubConfig = null;
@@ -119,7 +142,7 @@ export async function main(argv, deps = {}) {
         }
       }
       const res = await client.ingestFeederItem({
-        title: args.title,
+        title: resolvedTitle,
         content: content || args.answer,
         category,
         knowledgeLayer: args.layer,
@@ -168,7 +191,7 @@ export async function main(argv, deps = {}) {
     const src = await upsertCompanySource(kbDb, {
       kind: 'agent_signal',
       knowledgeLayer: args.layer,
-      title: args.title,
+      title: resolvedTitle,
       category,
       originType: 'agent_feeder',
       originAgent,

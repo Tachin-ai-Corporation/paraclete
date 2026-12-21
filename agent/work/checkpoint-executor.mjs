@@ -818,9 +818,13 @@ export function createCheckpointExecutor(deps = {}) {
     const fullOutputs = [];
     if (firstTask > 0) await reclaimRows({ allResults, cpNum, firstTask, cpResults, fullOutputs });
     let cpFailed = false;
+    const cpStartMs = clock();
+    let taskMs = 0;
+    let verifyMs = 0;
 
     const memoryScoped = isMemoryScoped(envelope);
     const briefParts = Array.isArray(envelope._brief?.parts) ? envelope._brief.parts : [];
+    const readOnlyCheckpoint = isCheckpointReadOnly(tasks, briefParts);
     const batches = partitionTaskBatches(tasks, firstTask, {
       briefParts,
       isMemoryScoped: memoryScoped,
@@ -1015,7 +1019,9 @@ export function createCheckpointExecutor(deps = {}) {
     }
 
     // ---- The milestone ----
+    taskMs = Math.max(0, clock() - cpStartMs);
     if (!cpFailed) {
+      const verifyStartMs = clock();
       const review = await verify({
         envelope,
         cpEnv,
@@ -1024,8 +1030,9 @@ export function createCheckpointExecutor(deps = {}) {
         fullOutputs,
         allResults,
         isFinalCheckpoint: ci === plan.length - 1,
-        readOnlyCheckpoint: isCheckpointReadOnly(tasks, briefParts),
+        readOnlyCheckpoint,
       });
+      verifyMs = Math.max(0, clock() - verifyStartMs);
       if (review.row) cpResults.push(review.row);
       if (review.needsReview) cpEnv.needs_review = true;
       if (!review.passed) {
@@ -1072,6 +1079,9 @@ export function createCheckpointExecutor(deps = {}) {
       missionId: envelope.id,
       capChars: s.checkpointDigestChars,
     });
+    const wallMs = Math.max(0, clock() - cpStartMs);
+    cpEnv.phase_timing = { wallMs, taskMs, verifyMs };
+    log('INFO', `[TELEMETRY] checkpoint_timing mission=${envelope.id} cp=${cpNum} wallMs=${wallMs} taskMs=${taskMs} verifyMs=${verifyMs} tasks=${tasks.length} readOnly=${readOnlyCheckpoint}`);
     await setStatus(cpEnv, cpFailed ? 'failed' : 'complete',
       cpFailed ? `Failed (${taskCount} task(s) ran)` : `Complete (${taskCount} tasks)`,
       { event: cpFailed ? { error: cpEnv.output } : {} });

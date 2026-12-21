@@ -106,6 +106,20 @@ describe('support-desk skill CLIs', () => {
     assert.equal(ops.some(([k, id, b]) => k === 'sendReply' && id === 'TKT-1001' && b.useDraft === true && b.nextStatus === 'resolved'), true);
     assert.equal(ops.some(([k, b]) => k === 'syncPolicyDoc' && b.title === 'Support Policy'), true);
     assert.equal(ops.some(([k, id]) => k === 'getTicketInteractions' && id === 'TKT-1001'), true);
+
+    const rRes = await capture((stdout, stderr) => deskTickets.main([
+      'status', 'TKT-1001', '--to', 'resolved', '--resolution', 'no_action_needed', '--reason', 'One-way vendor notice', '--json',
+    ], { stdout, stderr, client }));
+    assert.equal(rRes.code, 0, rRes.err);
+    assert.equal(
+      ops.some(([k, id, b]) => k === 'updateTicket' && id === 'TKT-1001' && b.status === 'resolved' && b.resolution === 'no_action_needed' && b.reason === 'One-way vendor notice'),
+      true,
+    );
+
+    const rBadRes = await capture((stdout, stderr) => deskTickets.main([
+      'status', 'TKT-1001', '--to', 'resolved', '--resolution', 'bogus',
+    ], { stdout, stderr, client }));
+    assert.equal(rBadRes.code, 2);
   });
 
   test('desk-tickets snapshot combines policies, active/aging tickets, and optional Gmail sync deltas', async () => {
