@@ -250,11 +250,16 @@ describe('legal-desk skill CLIs', () => {
       listThreads: async () => ({ threads, capped: false }),
     };
 
-    const quiet = await run(legalMatters, ['snapshot', '--json'], { client, gmail });
+    const quiet = await run(legalMatters, ['snapshot', '--json'], {
+      client,
+      gmail,
+      runtime: { instance: { workspace: { account: 'legal-agent@example.org' } } },
+    });
     assert.equal(quiet.code, 0);
     const qJson = JSON.parse(quiet.out);
     assert.equal(qJson.actionable, false);
     assert.equal(qJson.quietQueue, true);
+    assert.equal(qJson.gmailChecked, true);
     assert.equal(qJson.needsCounselCount, 1);
     assert.equal(qJson.unsyncedGmailThreads.length, 0);
 
@@ -268,9 +273,15 @@ describe('legal-desk skill CLIs', () => {
     assert.equal(mJson.unsyncedGmailThreads[0].id, 't_new');
 
     matters = [...matters, { id: 'm3', matterNumber: 'MAT-1003', status: 'new' }];
-    const withMatter = await run(legalMatters, ['snapshot', '--no-gmail', '--json'], { client, gmail });
+    const withMatter = await run(legalMatters, ['snapshot', '--no-gmail', '--json'], {
+      client,
+      gmail,
+      runtime: { instance: { workspace: { account: 'legal-agent@example.org' } } },
+    });
     assert.equal(withMatter.code, 0);
-    assert.equal(JSON.parse(withMatter.out).actionable, true);
+    const wmJson = JSON.parse(withMatter.out);
+    assert.equal(wmJson.actionable, true);
+    assert.equal(wmJson.gmailChecked, false);
 
     const statusRes = await run(legalMatters, ['status', 'm1', '--to', 'closed', '--resolution', 'no_action_needed', '--json'], { client });
     assert.equal(statusRes.code, 0);
