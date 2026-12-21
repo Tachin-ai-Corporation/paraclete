@@ -287,7 +287,10 @@ export function buildBrain(runtime, deps = {}) {
     defaults: readInstalledResponsibilities(roleDirs, {
       readText, onError: (file, e) => log('WARN', `installed responsibilities at ${file} could not be read: ${e.message}`),
     }),
-    recall: memory.recall, processes, projects, log, clock,
+    recall: memory.recall, processes, projects,
+    binDir: paths.installRoot ? join(paths.installRoot, 'bin') : '',
+    ...(deps.runProbe !== undefined ? { runProbe: deps.runProbe } : {}),
+    log, clock,
   });
 
   const completion = createCompletion({

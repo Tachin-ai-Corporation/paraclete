@@ -6,20 +6,46 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 import { createCliRuntime } from '../../../../agent/cli/cli-runtime.mjs';
+import { createGmailClient, extractEmailAddress } from '../../../../agent/providers/workspace-gmail.mjs';
 import { createLegalDeskClient } from '../../../../agent/providers/legal-desk.mjs';
 
 export const USAGE = [
   'Usage: legal-matters list [--status <s1,s2>] [--queue <q>] [--matter-type <t>] [--q "<search>"] [--assignee <email>] [--policy <id>] [--limit <n>] [--full] [--url <https://...>] [--json]',
+  '       legal-matters snapshot [--days <n>] [--limit <n>] [--no-gmail] [--url <https://...>] [--json]',
   '       legal-matters get <matter-id> [--url <https://...>] [--json]',
   '       legal-matters create --title "<title>" --matter-type <type> [--requester <email>] [--priority <low|medium|high|urgent>] [--summary "<text>" | --summary-file <path>] [--body "<text>" | --body-file <path>] [--tags "<a,b>"] [--drive-docs "<id1,id2>"] [--channel <email|internal|proactive|chat>] [--url <https://...>] [--json]',
-  '       legal-matters status <matter-id> --to <new|agent_preparing|needs_counsel|counterparty_waiting|reopened|executed_vault|closed|quarantine> [--reason "<text>"] [--url <https://...>] [--json]',
+  '       legal-matters status <matter-id> --to <new|agent_preparing|needs_counsel|counterparty_waiting|reopened|executed_vault|closed|quarantine> [--resolution <completed|no_action_needed|duplicate>] [--reason "<text>"] [--url <https://...>] [--json]',
   '       legal-matters assign <matter-id> (--to <email> | --unassign) [--url <https://...>] [--json]',
 ].join('\n');
 
 const VALID_STATUSES = new Set([
   'new', 'agent_preparing', 'needs_counsel', 'counterparty_waiting', 'reopened', 'executed_vault', 'closed', 'quarantine',
 ]);
+const VALID_RESOLUTIONS = new Set(['completed', 'no_action_needed', 'duplicate']);
 const VALID_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
+const ACTIONABLE_MATTER_STATUSES = new Set(['new', 'reopened', 'agent_preparing']);
+const AUTOMATED_SENDER_RE = /^(mailer-daemon|postmaster|noreply|no-reply|donotreply|do-not-reply|auto-confirm|calendar-notification|bounces?|voice-noreply)@/i;
+
+function isAutomatedGmailThread(thread, selfAccount) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
+  const last = msgs[msgs.length - 1] || msgs[0];
+  if (!last) return false;
+  const auto = String(last.autoSubmitted || '').toLowerCase();
+  const prec = String(last.precedence || '').toLowerCase();
+  if (auto && auto !== 'no') return true;
+  if (/^(bulk|junk|auto_reply)$/.test(prec)) return true;
+  const sender = extractEmailAddress(last.replyTo || last.from || '');
+  if (!sender) return false;
+  if (AUTOMATED_SENDER_RE.test(sender) || /[._-]noreply@/i.test(sender)) return true;
+  if (selfAccount && sender === String(selfAccount).trim().toLowerCase()) return true;
+  return false;
+}
+
+function isAutomatedQuarantineMatter(m) {
+  const email = extractEmailAddress(m?.requester?.email || m?.requesterEmail || m?.fromEmail || '');
+  if (!email) return false;
+  return AUTOMATED_SENDER_RE.test(email) || /[._-]noreply@/i.test(email);
+}
 
 /**
  * Strips bulky draft prose and internal Firestore metadata from a matter list row while keeping
@@ -64,6 +90,8 @@ export function parseArgs(argv) {
         assignee: { type: 'string' },
         policy: { type: 'string' },
         limit: { type: 'string' },
+        days: { type: 'string' },
+        'no-gmail': { type: 'boolean' },
         full: { type: 'boolean' },
         title: { type: 'string' },
         requester: { type: 'string' },
@@ -76,6 +104,7 @@ export function parseArgs(argv) {
         'drive-docs': { type: 'string' },
         channel: { type: 'string' },
         to: { type: 'string' },
+        resolution: { type: 'string' },
         reason: { type: 'string' },
         unassign: { type: 'boolean' },
         url: { type: 'string' },
@@ -89,10 +118,25 @@ export function parseArgs(argv) {
   const { values, positionals } = parsed;
   if (values.help) return { help: true };
   const [sub, ...rest] = positionals;
-  if (!sub || !['list', 'get', 'create', 'status', 'assign'].includes(sub)) {
-    return { error: sub ? `unknown subcommand '${sub}'` : 'subcommand required (list, get, create, status, or assign)' };
+  if (!sub || !['list', 'snapshot', 'get', 'create', 'status', 'assign'].includes(sub)) {
+    return { error: sub ? `unknown subcommand '${sub}'` : 'subcommand required (list, snapshot, get, create, status, or assign)' };
   }
   const common = { sub, url: values.url || '', json: values.json === true };
+
+  if (sub === 'snapshot') {
+    if (rest.length) return { error: 'snapshot takes flags only, no positional arguments' };
+    let days = 3;
+    if (values.days !== undefined) {
+      days = Number(values.days);
+      if (!Number.isInteger(days) || days < 1 || days > 90) return { error: '--days must be 1..90' };
+    }
+    let limit = 30;
+    if (values.limit !== undefined) {
+      limit = Number(values.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) return { error: '--limit must be 1..100' };
+    }
+    return { ...common, days, limit, noGmail: values['no-gmail'] === true };
+  }
 
   if (sub === 'list') {
     if (rest.length) return { error: 'list takes flags only, no positional arguments' };
@@ -153,7 +197,11 @@ export function parseArgs(argv) {
   if (sub === 'status') {
     const to = String(values.to || '').trim().toLowerCase();
     if (!VALID_STATUSES.has(to)) return { error: `--to must be one of ${[...VALID_STATUSES].join(', ')}` };
-    return { ...common, id, to, reason: values.reason ? values.reason.trim() : '' };
+    const resolution = values.resolution ? String(values.resolution).trim().toLowerCase() : '';
+    if (resolution && !VALID_RESOLUTIONS.has(resolution)) {
+      return { error: `--resolution must be one of ${[...VALID_RESOLUTIONS].join(', ')}` };
+    }
+    return { ...common, id, to, resolution, reason: values.reason ? values.reason.trim() : '' };
   }
 
   if (values.unassign && values.to) return { error: 'use either --to or --unassign, not both' };
@@ -179,8 +227,92 @@ export async function main(argv, deps = {}) {
   if (args.error) return fail(`${args.error}\n${USAGE}`, 2);
 
   try {
-    const runtime = deps.runtime || (!deps.client && !args.url ? createCliRuntime({ stderr }) : null);
+    let runtime = deps.runtime || null;
+    if (!runtime && !deps.client) {
+      if (!args.url) {
+        runtime = createCliRuntime({ stderr });
+      } else {
+        try { runtime = createCliRuntime({ stderr }); } catch { runtime = null; }
+      }
+    }
     const client = deps.client || createLegalDeskClient({ runtime, url: args.url, fetch: deps.fetch, getIdToken: deps.getIdToken });
+
+    if (args.sub === 'snapshot') {
+      const checkGmail = !args.noGmail && (Boolean(deps.gmail) || Boolean(runtime?.instance?.workspace_account));
+      const [policiesRes, allRes, activeRes, intakeRes, gmailRes] = await Promise.all([
+        typeof client.listPolicies === 'function' ? client.listPolicies({}).catch(() => ({ policies: [] })) : Promise.resolve({ policies: [] }),
+        client.listMatters({ limit: 200, detail: 'compact' }),
+        client.listMatters({ status: 'new,reopened,agent_preparing,quarantine', limit: 100, detail: 'compact' }),
+        typeof client.getIntakeConfig === 'function' ? client.getIntakeConfig().catch(() => null) : Promise.resolve(null),
+        (async () => {
+          if (!checkGmail) return null;
+          const gmail = deps.gmail || (runtime
+            ? createGmailClient({ instance: runtime.instance, getAccessToken: runtime.getAccessToken, fetch: runtime.fetch })
+            : null);
+          if (!gmail || typeof gmail.listThreads !== 'function') return null;
+          const query = `newer_than:${args.days}d -in:drafts -in:sent`;
+          const listed = await gmail.listThreads({ query, limit: args.limit });
+          return { query, account: gmail.account || runtime?.instance?.workspace_account || '', capped: Boolean(listed?.capped), threads: listed?.threads || [] };
+        })(),
+      ]);
+
+      const allMatters = allRes?.matters || [];
+      const knownThreadIds = new Set();
+      let needsCounselCount = 0;
+      for (const m of allMatters) {
+        const tid = String(m?.gmailThreadId || m?.threadId || '').trim();
+        if (tid) knownThreadIds.add(tid);
+        if (m?.status === 'needs_counsel') needsCounselCount += 1;
+      }
+
+      const candidateMatters = (activeRes?.matters || []).map(compactMatterRow);
+      const actionableMatters = candidateMatters.filter((m) => (
+        ACTIONABLE_MATTER_STATUSES.has(m.status)
+        || (m.status === 'quarantine' && !isAutomatedQuarantineMatter(m))
+      ));
+
+      const unsyncedGmailThreads = gmailRes
+        ? gmailRes.threads
+          .filter((t) => t?.id && !knownThreadIds.has(String(t.id)))
+          .filter((t) => !isAutomatedGmailThread(t, gmailRes.account))
+          .map((t) => {
+            const last = t.messages?.[t.messages.length - 1] || t.messages?.[0] || {};
+            return {
+              id: t.id,
+              subject: last.subject || '',
+              from: last.from || '',
+              date: last.date || '',
+            };
+          })
+        : [];
+
+      const policies = (policiesRes?.policies || policiesRes?.items || []).map((p) => ({
+        id: p.id, name: p.name, enabled: p.enabled !== false, category: p.category || null,
+      }));
+      const quietQueue = actionableMatters.length === 0 && unsyncedGmailThreads.length === 0;
+      const actionable = !quietQueue;
+      const summary = quietQueue
+        ? `quiet: 0 actionable matters, 0 unsynced Gmail threads (${needsCounselCount} needs_counsel)`
+        : `${actionableMatters.length} actionable matter(s), ${unsyncedGmailThreads.length} unsynced Gmail thread(s)`;
+
+      const out = {
+        actionable,
+        quietQueue,
+        summary,
+        checkedAt: new Date().toISOString(),
+        totalMatters: allMatters.length,
+        needsCounselCount,
+        enabledPolicyCount: policies.filter((p) => p.enabled).length,
+        intakeAddress: intakeRes?.intakeAddress || null,
+        watchedMailbox: intakeRes?.watchedMailbox || null,
+        actionableMatters,
+        unsyncedGmailThreads,
+        gmailChecked: Boolean(gmailRes),
+      };
+      if (args.json) { stdout.write(`${JSON.stringify(out, null, 2)}\n`); return 0; }
+      stdout.write(`Legal Desk snapshot: ${summary}.\n`);
+      return 0;
+    }
 
     if (args.sub === 'list') {
       const data = await client.listMatters({
@@ -239,9 +371,13 @@ export async function main(argv, deps = {}) {
     }
 
     if (args.sub === 'status') {
-      const data = await client.updateMatter(args.id, { status: args.to, ...(args.reason ? { reason: args.reason } : {}) });
+      const data = await client.updateMatter(args.id, {
+        status: args.to,
+        ...(args.resolution ? { resolution: args.resolution } : {}),
+        ...(args.reason ? { reason: args.reason } : {}),
+      });
       if (args.json) { stdout.write(`${JSON.stringify(data, null, 2)}\n`); return 0; }
-      stdout.write(`Updated matter ${args.id} status -> ${args.to}.\n`);
+      stdout.write(`Updated matter ${args.id} status -> ${args.to}${args.resolution ? ` (${args.resolution})` : ''}.\n`);
       return 0;
     }
 

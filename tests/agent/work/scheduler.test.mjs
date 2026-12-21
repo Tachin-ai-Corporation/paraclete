@@ -1,7 +1,7 @@
 // Tests for agent/work/scheduler.mjs.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cronMatch, fieldMatches, cronNextFire, createScheduler } from '../../../agent/work/scheduler.mjs';
+import { cronMatch, fieldMatches, cronNextFire, createScheduler, interpretProbeOutput } from '../../../agent/work/scheduler.mjs';
 import { DEFAULT_POLICY } from '../../../agent/work/responsibility-store.mjs';
 import { COLLECTIONS } from '../../../agent/storage/collections.mjs';
 
@@ -603,6 +603,57 @@ describe('the scheduler runs the agent\'s store without a restart', () => {
       await h.s.fireEvent('on_complete', { mission_id: 'w-user-2' });
       assert.equal(h.missions.length, 1, 'the floor spaces events even when min_spacing_minutes is 0');
       assert.ok(h.logs.some((l) => /skipping .* min 15m/.test(l)));
+    } finally { h.done(); }
+  });
+});
+
+describe('deterministic pre-check probe', () => {
+  it('interpretProbeOutput skips only explicit quiet/non-actionable JSON and fails open otherwise', () => {
+    assert.deepEqual(interpretProbeOutput('{"actionable":false,"summary":"0 new"}'), { actionable: false, summary: '0 new' });
+    assert.deepEqual(interpretProbeOutput('log line\n{"quietQueue":true}'), { actionable: false, summary: 'quiet' });
+    assert.deepEqual(interpretProbeOutput('{"actionable":true,"quietQueue":false,"summary":"2 new"}'), { actionable: true, summary: '2 new' });
+    assert.equal(interpretProbeOutput('{"actionable":true,"quietQueue":true}').actionable, true);
+    assert.equal(interpretProbeOutput('not json').actionable, true);
+    assert.equal(interpretProbeOutput('').actionable, true);
+  });
+
+  it('skips creating a mission on quiet probe, fires on actionable or probe failure, and bypasses probe for manual triggers', async () => {
+    let mode = 'quiet';
+    let probeCalls = 0;
+    const h = harness([{
+      id: 'r-poll',
+      name: 'Poll Queue',
+      schedule: '*/15 * * * *',
+      enabled: true,
+      singleton: true,
+      min_spacing_minutes: 15,
+      probe: { command: 'legal-matters', args: ['snapshot', '--json'], timeout_seconds: 15 },
+    }], {
+      runProbe: async () => {
+        probeCalls += 1;
+        if (mode === 'quiet') return { actionable: false, summary: '0 actionable' };
+        if (mode === 'error') throw new Error('probe crashed');
+        return { actionable: true, summary: '1 new matter' };
+      },
+    });
+    try {
+      startAt(h, '2026-09-28T08:00:00Z');
+      assert.equal(await h.firesAt('2026-09-28T08:15:10Z'), 0, 'quiet probe skips mission');
+      assert.equal(probeCalls, 1);
+      assert.ok(h.logs.some((l) => l.includes('responsibility_probe id=r-poll actionable=false skipped=true')));
+
+      mode = 'actionable';
+      assert.equal(await h.firesAt('2026-09-28T08:30:10Z'), 1, 'actionable probe fires mission');
+      assert.equal(probeCalls, 2);
+
+      mode = 'error';
+      assert.equal(await h.firesAt('2026-09-28T08:45:10Z'), 1, 'throwing probe fails open');
+      assert.equal(probeCalls, 3);
+
+      mode = 'quiet';
+      const manual = await h.s.fireById('r-poll', { bypassSpacing: true, source: 'dashboard' });
+      assert.equal(manual.ok, true);
+      assert.equal(probeCalls, 3, 'manual trigger bypasses probe');
     } finally { h.done(); }
   });
 });

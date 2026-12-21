@@ -34,6 +34,10 @@ export function isAutomatedIntake(intake) {
   if (OWN_SOURCES.has(intake.source)) return true;
   const meta = intake.source_meta || {};
   if (meta.automated === true) return true;
+  if (meta.peer_agent === true || meta.sender_type === 'agent' || meta.kind === 'kb_engagement') return true;
+  if (String(meta.address?.thread || '').startsWith('t-kb-engage-')) return true;
+  if (String(meta.channel_msg_id || '').startsWith('m-kb-engage-')) return true;
+  if (String(intake.id || '').includes('m-kb-engage-')) return true;
   const sender = String(meta.sender || '').trim();
   return /(?:^|-)system$/i.test(sender);
 }

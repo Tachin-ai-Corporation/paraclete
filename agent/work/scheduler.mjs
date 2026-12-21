@@ -162,6 +162,37 @@ function inProgressCycleFilters(id) {
 }
 
 /**
+ * Interprets stdout from a responsibility's deterministic pre-check probe CLI. Strictly fail-open:
+ * only explicit JSON `{ actionable: false }` or `{ quietQueue: true }` (without `actionable: true`)
+ * skips a scheduled firing; anything else fires the mission as usual.
+ *
+ * @param {string} stdout
+ * @returns {{actionable: boolean, summary: string}}
+ */
+export function interpretProbeOutput(stdout) {
+  const text = String(stdout || '').trim();
+  if (!text) return { actionable: true, summary: '' };
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    const start = text.lastIndexOf('\n{');
+    const candidate = start >= 0 ? text.slice(start + 1) : text.slice(text.indexOf('{'));
+    if (candidate.startsWith('{')) {
+      try { parsed = JSON.parse(candidate); } catch { parsed = null; }
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { actionable: true, summary: '' };
+  }
+  const summary = typeof parsed.summary === 'string' ? parsed.summary.trim().slice(0, 200) : '';
+  if (parsed.actionable === false || (parsed.quietQueue === true && parsed.actionable !== true)) {
+    return { actionable: false, summary: summary || 'quiet' };
+  }
+  return { actionable: true, summary };
+}
+
+/**
  * Creates the responsibility scheduler.
  *
  * @param {object}   deps
@@ -173,6 +204,7 @@ function inProgressCycleFilters(id) {
  * @param {Function} [deps.firestoreRead]     async (collection, docId) => data; reads the learnings overlay
  * @param {Function} [deps.firestoreQuery]    async (collection, filters, opts) => docs[]; the singleton guard
  * @param {Function} [deps.getProcess]        async (id) => playbook|null; resolves a responsibility's processRef
+ * @param {Function} [deps.runProbe]          async (probe, resp) => { actionable, summary, error }; optional pre-check
  * @param {Function} [deps.loadStore]         async () => docs[]; the agent's own store; throws when unreadable
  * @param {Array<{source: string, responsibilities: object[]}>} [deps.defaults] - installed defaults,
  *   parsed from the role packages (generic first)
@@ -192,6 +224,7 @@ export function createScheduler(deps) {
     firestoreRead,
     firestoreQuery,
     getProcess,
+    runProbe,
     getDefaultProjectId = () => null,
     loadStore,
     defaults = [],
@@ -630,6 +663,22 @@ export function createScheduler(deps) {
           nextFires[r.id] = nextFireFor(r, at);
           continue;
         }
+      }
+
+      if (r.probe && typeof runProbe === 'function') {
+        let probeResult = { actionable: true, summary: '', error: '' };
+        try {
+          probeResult = (await runProbe(r.probe, r)) || { actionable: true };
+        } catch (e) {
+          probeResult = { actionable: true, error: e?.message || String(e) };
+        }
+        if (probeResult.actionable === false) {
+          log('INFO', `[TELEMETRY] responsibility_probe id=${r.id} actionable=false skipped=true summary=${probeResult.summary || 'quiet'}`);
+          lastFired[r.id] = at.getTime();
+          nextFires[r.id] = nextFireFor(r, at);
+          continue;
+        }
+        log('INFO', `[TELEMETRY] responsibility_probe id=${r.id} actionable=true${probeResult.error ? ` fail_open=${probeResult.error}` : ''}`);
       }
 
       log('INFO', `Responsibility ${r.id} firing: ${r.name}`);

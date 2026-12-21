@@ -316,4 +316,13 @@ describe('policy and storage', () => {
     assert.equal(a, 'r-a@2:active|r-b@1:active');
     assert.notEqual(a, storeSignature([{ id: 'r-b', revision: 1, status: 'removed' }, { id: 'r-a', revision: 2, status: 'active' }]));
   });
+
+  it('validates optional probe objects and rejects unsafe command names', () => {
+    const ok = validateBody(own({ probe: { command: 'legal-matters', args: ['snapshot', '--json'], timeout_seconds: 30 } }));
+    assert.deepEqual(ok, []);
+    const bad = validateBody(own({ probe: { command: 'bin/sh -c', args: [], timeout_seconds: 30 } }));
+    assert.ok(bad.length > 0);
+    const badTimeout = validateBody(own({ probe: { command: 'legal-matters', timeout_seconds: 120 } }));
+    assert.ok(badTimeout.length > 0);
+  });
 });

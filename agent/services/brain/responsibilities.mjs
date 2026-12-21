@@ -6,10 +6,52 @@
 // claims the "run now" triggers the control service writes (responsibility_triggers/{id}) exactly once,
 // fires them, and records the outcome.
 
+import { execFile as execFileCb } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { COLLECTIONS } from '../../storage/collections.mjs';
 import { firestoreEncode, StoreConflict } from '../../storage/firestore.mjs';
-import { createScheduler } from '../../work/scheduler.mjs';
+import { createScheduler, interpretProbeOutput } from '../../work/scheduler.mjs';
 import { readStore, resolvePolicy } from '../../work/responsibility-store.mjs';
+
+const execFile = promisify(execFileCb);
+const PROBE_COMMAND_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PROBE_MAX_BUFFER = 1024 * 1024;
+
+/**
+ * Creates a fail-open subprocess runner for responsibility pre-check probes (`shell: false`).
+ *
+ * @param {object} [o]
+ * @param {string} [o.binDir]
+ * @param {Function} [o.log]
+ * @returns {(probe: object, resp: object) => Promise<{actionable: boolean, summary?: string, error?: string}>}
+ */
+export function createProbeRunner({ binDir = '', log = () => {} } = {}) {
+  return async (probe) => {
+    const cmd = String(probe?.command || '').trim();
+    if (!PROBE_COMMAND_RE.test(cmd)) {
+      return { actionable: true, error: `invalid probe command '${cmd}'` };
+    }
+    const args = Array.isArray(probe?.args) ? probe.args.map((a) => String(a)) : [];
+    const timeoutSec = Number(probe?.timeout_seconds);
+    const timeoutMs = Number.isInteger(timeoutSec) && timeoutSec >= 1 && timeoutSec <= 60 ? timeoutSec * 1000 : 20_000;
+    const candidate = binDir ? join(binDir, cmd) : '';
+    const executable = candidate && existsSync(candidate) ? candidate : cmd;
+    try {
+      const { stdout } = await execFile(executable, args, {
+        shell: false,
+        timeout: timeoutMs,
+        maxBuffer: PROBE_MAX_BUFFER,
+      });
+      return interpretProbeOutput(stdout);
+    } catch (e) {
+      const reason = e?.killed ? `timeout after ${timeoutMs}ms` : (e?.message || String(e));
+      log('WARN', `responsibility probe ${cmd} failed open: ${reason}`);
+      return { actionable: true, error: reason };
+    }
+  };
+}
 
 /** How many pending triggers one pass takes. */
 const TRIGGER_PAGE = 20;
@@ -25,10 +67,16 @@ const TRIGGER_PAGE = 20;
  * @param {Function} deps.recall     (query, ctx) => memory; memory.mjs recall
  * @param {object}   [deps.processes] the process registry, for a responsibility's playbook
  * @param {object}   [deps.projects]  the project registry, for the default project
+ * @param {string}   [deps.binDir]    path to launcher binaries (default: none, uses PATH)
+ * @param {Function} [deps.runProbe]  optional override for tests
  * @param {Function} [deps.log]
  * @param {Function} [deps.clock]
  */
-export function createResponsibilities({ db, store, contracts, defaults = [], recall, processes = null, projects = null, log = () => {}, clock = Date.now }) {
+export function createResponsibilities({
+  db, store, contracts, defaults = [], recall, processes = null, projects = null,
+  binDir = '', runProbe = undefined, log = () => {}, clock = Date.now,
+}) {
+  const probeRunner = runProbe !== undefined ? runProbe : createProbeRunner({ binDir, log });
   /**
    * The scheduler's hand-off: the mission it wrote as pending joins the runner's queue. The runner,
    * not the scheduler's tick, runs it, so a scheduled mission never runs beside another.
@@ -46,6 +94,7 @@ export function createResponsibilities({ db, store, contracts, defaults = [], re
     firestoreRead: store.firestoreRead,
     firestoreQuery: store.firestoreQuery,
     getProcess: processes ? async (id) => { await processes.ensureLoaded(); return processes.getProcess(id) || null; } : undefined,
+    runProbe: probeRunner,
     loadStore: () => readStore(db),
     defaults,
     policy: resolvePolicy(contracts),
